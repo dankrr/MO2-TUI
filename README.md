@@ -18,6 +18,12 @@ From the checkout, run `python3 -m mo2_tui`. To install as a command, use `pipx 
 4. Select an instance and profile. Use **Batch Nexus download / install** to paste multiple Nexus mod IDs or game-specific URLs. Download only, or download and install into the selected profile. Choose compatibility patches and optional plugin variants manually. Registered instances appear directly in the main menu, and single-profile instances open without an additional selection screen. For instances with multiple profiles, the last opened profile is saved locally and appears first, already highlighted, even after a restart. This does not change MO2's own active profile.
 5. Manage installed mods, inspect masters, view active plugins, duplicate profile configuration without copying saves, or undo the most recent completed mod transaction. Space or Enter opens menu items; Left/Esc goes back. Press `/` to filter in place; Ctrl+U clears the filter. Space toggles installed mods or file checkboxes; Enter opens mod actions or applies a multi-selection.
 
+## Mod priority and plugin load order
+
+Manage installed mods displays the saved MO2 priority order (low to high), including separators, rather than alphabetical folder order. Unlisted folders appear after the saved entries and cannot be moved until enabled in the profile. Use **M** to enter move mode, arrow keys to change position, and **M**, Space or Enter to save; Esc cancels. **D** disables the highlighted mod in this profile; **U** uninstalls it into a recoverable backup after confirmation. Space toggles, Enter opens actions.
+
+Manage plugin load order is a separate view of active ESP/ESM files. M moves the selected plugin; the base game master stays fixed and invalid master/dependency order is refused. Inactive plugin entries are preserved, and the active order is saved to both `plugins.txt` and `loadorder.txt`. Reordering creates an undo transaction, and MO2 and the game must be closed. This does not automatically sort plugins or resolve record conflicts.
+
 ## Terminal colors
 
 The interface uses your terminal's ANSI palette: cyan for navigation and focus, green for enabled mods and successful actions, muted text for disabled entries, yellow for caution or skipped items, red for batch errors, and magenta for contextual subtitles. Focus and checkbox states remain readable without color. Color is automatic when supported by curses; run `NO_COLOR=1 python3 -m mo2_tui` to disable it. No terminal theme changes or extra dependencies are required.
