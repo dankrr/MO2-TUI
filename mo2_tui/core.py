@@ -297,7 +297,7 @@ def extract(archive,stage):
 class UI:
     def __init__(self,s):
         self.s=s; s.keypad(True); curses.curs_set(0)
-        if hasattr(curses,'set_escdelay'): curses.set_escdelay(35)
+        if hasattr(curses,'set_escdelay'): curses.set_escdelay(100)
         try:
             curses.start_color(); curses.use_default_colors()
             curses.init_pair(1,curses.COLOR_CYAN,-1)
@@ -620,8 +620,9 @@ class UI:
                 elif isinstance(k,str) and k.isprintable(): value+=k
         finally: curses.curs_set(0)
     def settings_menu(self):
+        cursor={}
         while True:
-            a=self.choose('Settings',[('Set or refresh Nexus API key','key'),('Validate Nexus account','validate'),('Remove stored key','remove')],search=False)
+            a=self.choose('Settings',[('Set or refresh Nexus API key','key'),('Validate Nexus account','validate'),('Remove stored key','remove')],search=False,state=cursor)
             if a is None: return
             try:
                 if a=='key':
@@ -685,22 +686,32 @@ class UI:
             appid,b=steam.create(target,name,launcher,args); self.message('Shortcut created',f'ID: {appid}\nBackup: {b}\nRestart Steam to see entry.')
     def run(self):
         global GAME,DOMAIN
+        cursor={}
         while True:
-            a=self.choose('Main menu',[('Manage registered instances','manage'),('Register existing MO2 instance','register'),('Discover instances in a directory','discover'),('Unregister instance (does not delete files)','unregister'),('Create Steam library shortcut','steam'),('Settings / Nexus authentication','settings'),('Exit','exit')],search=False)
-            if a in (None,'exit'): return
             try:
+                records=settings.load()
+                items=[(f"Open {Path(p).name}  |  {settings.GAMES[v['game']][0]}",('instance',p)) for p,v in records.items()]
+                items.extend([('Register existing MO2 instance','register'),('Discover instances','discover'),
+                              ('Unregister instance (keeps files)','unregister'),('Create Steam library shortcut','steam'),
+                              ('Settings / Nexus authentication','settings'),('Exit','exit')])
+                a=self.choose('Instances & tools',items,'Choose an instance to manage its profiles.',search=False,state=cursor)
+                if a in (None,'exit'): return
                 if a=='settings': self.settings_menu(); continue
                 if a in ('register','discover'): self.register_menu(a=='discover'); continue
                 if a=='steam': self.steam_menu(); continue
-                records=settings.load()
-                root=self.choose('Registered instances',[(f"{Path(p).name} | {settings.GAMES[v['game']][0]} | {p}",Path(p)) for p,v in records.items()])
-                if root is None: continue
                 if a=='unregister':
-                    if self.confirm('Unregister?',str(root)): settings.unregister(root)
+                    root=self.choose('Unregister instance',[(str(p),Path(p)) for p in records])
+                    if root is not None and self.confirm('Unregister?',str(root)): settings.unregister(root)
                     continue
-                record=records[str(root)]; GAME=Path(record['data']); DOMAIN='newvegas' if record['game']=='ttw' else record['game']
+                if not isinstance(a,tuple) or a[0]!='instance': continue
+                root=Path(a[1]); record=records[str(root)]
+                GAME=Path(record['data']); DOMAIN='newvegas' if record['game']=='ttw' else record['game']
+                profile_cursor={}; available=profiles(root)
+                if len(available)==1:
+                    self.profile_menu(root,available[0])
+                    continue
                 while True:
-                    p=self.choose('Select profile',[(x.name,x) for x in profiles(root)],root.name)
+                    p=self.choose('Select profile',[(x.name,x) for x in profiles(root)],root.name,state=profile_cursor)
                     if p is None: break
                     self.profile_menu(root,p)
             except (Problem,OSError,ValueError,KeyError,subprocess.CalledProcessError,zipfile.BadZipFile) as e: self.message('Action failed',str(e))
