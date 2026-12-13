@@ -1,0 +1,49 @@
+# MO2-TUI
+
+An unofficial native Linux terminal companion for existing Mod Organizer 2 installations of Fallout 3, Fallout: New Vegas and Tale of Two Wastelands (TTW). Intended for desktop Linux, Steam Deck and SSH.
+
+**Version 0.2.0 — experimental.** Local fixture tests pass; live testing with MO2, Steam and Nexus accounts remains outstanding. Always retain an independent backup of valuable instances and saves.
+
+## Install
+
+Python 3.10+ with curses is required. Install `libarchive` / `bsdtar` for RAR and 7z support. No runtime Python dependencies, Wine or Proton are needed to run the manager itself. Existing game launchers still need their usual runtime.
+
+From the checkout, run `python3 -m mo2_tui`. To install as a command, use `pipx install .` or create a virtual environment and run `python -m pip install .` in it. On Steam Deck, the checkout method works without changing the read-only system partition.
+
+## Getting started
+
+1. Close Fallout and MO2 before changing profile data. Run the manager in a terminal or via SSH with a PTY (`ssh -t HOST`).
+2. Register an existing MO2 data directory containing `mods` and `profiles`, or discover instances by selecting a parent directory. Select the game and the actual game `Data` directory containing its base ESM. TTW uses the New Vegas Nexus domain and game data.
+3. In Settings, enter a personal Nexus API key (https://www.nexusmods.com/users/myaccount?tab=api). It is masked, validated before replacement, and stored with mode 0600 under `$XDG_CONFIG_HOME/mo2-tui` (defaults to `~/.config/mo2-tui`). Premium is required for unattended Nexus downloads. Existing external downloader credentials are not automatically read; enter the key once in this app.
+4. Select an instance and profile. Download a file by Nexus mod ID or game-specific URL, then use **Install downloaded archive** to review and activate it. Choose the correct compatibility patches and optional plugin variants manually.
+5. Manage installed mods, inspect masters, view active plugins, duplicate profile configuration without copying saves, or undo the most recent completed mod transaction. `/` filters lists; arrows navigate; Enter selects; Esc goes back.
+
+## Steam integration
+
+Exit Steam completely, then open **Create Steam library shortcut**. Select a detected Steam account configuration directory (or enter a custom one), supply the path to an **existing executable Linux launcher** and optional arguments, and enter a display name. Restart Steam after creation. The manager appends a non-Steam shortcut, verifies preservation of parsed existing entries and backs up the previous `shortcuts.vdf` in the same directory. For rollback, close Steam and restore that backup only if you have not made subsequent shortcut changes. For a newly created shortcut file, the backup represents an empty shortcut list.
+
+The tool does **not** generate MO2/Proton launchers, modify official Steam launch options, change app ownership, transfer playtime, download artwork, or set compatibility tools. Configure the launcher and its runtime yourself before registering a shortcut. Flatpak Steam may require user-granted access to launcher paths.
+
+## Safety and limitations
+
+- Local portable-style MO2 data layouts are supported (including global instances when the data lives together in the registered directory). Split/custom mods and profile paths are not supported yet. Registration never installs MO2 or the game.
+- ZIP, RAR and 7z data archives with a single unambiguous payload root are supported. FOMOD, complex variant selection, automated updates and arbitrary mod search are not implemented. Use MO2 for those cases. Only install archives from sources you trust.
+- Plugins are checked for missing active master files and relative master ordering. This is not LOOT or xEdit; no semantic record conflicts, NVSE/FOSE DLL dependencies, or automatic patch suggestions are checked. Existing issues may remain. Always review options and in-game behavior.
+- Existing mod priority is retained for existing entries; newly enabled folders are added at highest priority. New plugins are placed according to their master flags and dependencies. No automatic load-order sorting across all plugins.
+- Mod removal is recoverable; the manager refuses removal if another recognized profile enables that mod. Transactions back up changed profile files in `INSTANCE/backups/mo2-tui/`; undo refuses changed profile hashes. Interrupted transactions require manual inspection. Do not run multiple managers or edit MO2 files concurrently. Profile duplication and Steam shortcut creation are separate from the mod transaction undo menu.
+- No telemetry, bundled mods, proprietary game files, or credentials. Nexus metadata sidecars are best-effort MO2-compatible.
+
+## Development
+
+```sh
+python3 -m unittest discover -s tests -v
+python3 -m mo2_tui --help
+```
+
+Core modules: `core.py` (TUI and profile operations), `settings.py` (registry), `nexus.py` (API), `steam.py` (shortcut handling). Tests use synthetic temporary instances and mock authentication; no live account required.
+
+## Roadmap
+
+FOMOD support, supported launcher generation, automatic Steam library/game discovery, LOOT integration, richer load-order editing, automatic updates, record-level conflict checks, and broader integration tests. Fallout 3, New Vegas and TTW remain the intended scope.
+
+MIT licensed. Not affiliated with Mod Organizer 2, Bethesda, Valve or Nexus Mods.

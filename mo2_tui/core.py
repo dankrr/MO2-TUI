@@ -1,0 +1,543 @@
+#!/usr/bin/env python3
+"""MO2 terminal interface and profile operations for Fallout 3 / New Vegas / TTW."""
+import time, curses, os, sys, re, shutil, subprocess, tempfile, zipfile, struct, json, hashlib, stat, urllib.request, urllib.error
+from pathlib import Path, PurePosixPath
+from datetime import datetime
+
+from . import settings, nexus, steam
+HOME = Path.home()
+GAME = None
+DOMAIN = 'newvegas'
+EXT = {'.esm', '.esp'}
+CONFIGS = ('modlist.txt','plugins.txt','loadorder.txt')
+
+class Problem(Exception): pass
+
+def read(p):
+    return p.read_bytes().decode('utf-8-sig').splitlines()
+def render(lines, original):
+    sep = '\r\n' if b'\r\n' in original else '\n'
+    return (b'\xef\xbb\xbf' if original.startswith(b'\xef\xbb\xbf') else b'') + (sep.join(lines)+sep).encode('utf-8')
+def atomic(p, data):
+    with tempfile.NamedTemporaryFile(dir=p.parent, prefix='.mo2-tui-', delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(data); f.flush(); os.fsync(f.fileno())
+            if p.exists(): os.chmod(tmp, stat.S_IMODE(p.stat().st_mode))
+            os.replace(tmp,p)
+        finally: tmp.unlink(missing_ok=True)
+def digest(p): return hashlib.sha256(p.read_bytes()).hexdigest()
+def slug(s): return s.strip().lstrip('*').casefold()
+def profile_paths(p): return {n:p/n for n in CONFIGS}
+def active(lines):
+    rows = [x.strip() for x in lines if x.strip() and not x.lstrip().startswith('#')]
+    if any(x.startswith('*') for x in rows): rows = [x for x in rows if x.startswith('*')]
+    return [x.lstrip('*') for x in rows]
+def mod_states(lines):
+    return {x[1:]:x[0] for x in lines if x and x[0] in '+-'}
+def change_mod(lines, name, state):
+    out=list(lines)
+    for i,x in enumerate(out):
+        if x and x[0] in '+-' and x[1:].casefold()==name.casefold():
+            if state: out[i]=state+name
+            else: out.pop(i)
+            return out
+    if state: out.insert(1 if out and out[0].startswith('#') else 0,state+name)
+    return out
+
+def instances():
+    return sorted(Path(p) for p in settings.load())
+def profiles(root):
+    return sorted([p for p in (root/'profiles').iterdir() if p.is_dir() and all((p/n).is_file() for n in CONFIGS)])
+def mods(root):
+    return sorted([p for p in (root/'mods').iterdir() if p.is_dir() and not p.is_symlink()],key=lambda p:p.name.casefold())
+def plugins(folder):
+    return {p.name.casefold():p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in EXT} if folder.is_dir() else {}
+def index(root, ml, extra=None):
+    # MO2 lists highest asset priority first. Overwrite wins over all mods.
+    out=plugins(GAME) if GAME is not None else {}
+    for name,state in reversed(list(mod_states(ml).items())):
+        if state=='+': out.update(plugins(extra[name] if extra and name in extra else root/'mods'/name))
+    out.update(plugins(root/'overwrite'))
+    return out
+
+def header(p):
+    with p.open('rb') as f:
+        h=f.read(24)
+        if len(h)!=24 or h[:4]!=b'TES4': raise Problem(f'Invalid TES4 plugin: {p.name}')
+        length,flags=struct.unpack_from('<II',h,4)
+        if length>16*1024*1024: raise Problem(f'Unexpected header size: {p.name}')
+        data=f.read(length)
+    if len(data)!=length: raise Problem(f'Truncated header: {p.name}')
+    pos=0; masters=[]; extended=None
+    while pos+6<=len(data):
+        tag=data[pos:pos+4]; size=struct.unpack_from('<H',data,pos+4)[0]; pos+=6
+        if extended is not None: size,extended=extended,None
+        if pos+size>len(data): raise Problem(f'Malformed header: {p.name}')
+        payload=data[pos:pos+size]; pos+=size
+        if tag==b'XXXX' and size==4: extended=struct.unpack('<I',payload)[0]
+        if tag==b'MAST': masters.append(payload.rstrip(b'\0').decode('cp1252',errors='replace'))
+    return bool(flags&1) or p.suffix.lower()=='.esm', masters
+
+def issues(root, ml, pl, extra=None):
+    ix=index(root,ml,extra); order=active(pl); pos={x.casefold():i for i,x in enumerate(order)}; problems=set()
+    for name in order:
+        k=name.casefold(); p=ix.get(k)
+        if p is None: problems.add(f'{name}: active file not found'); continue
+        try: _, required=header(p)
+        except (OSError,Problem) as e: problems.add(str(e)); continue
+        for m in required:
+            mk=m.casefold()
+            if mk not in pos: problems.add(f'{name}: missing active master {m}')
+            elif mk not in ix: problems.add(f'{name}: missing master file {m}')
+            elif pos[mk]>=pos[k]: problems.add(f'{name}: master loads too late: {m}')
+    return problems
+
+def arrange(lines, selected, ix, starred=False):
+    # Keep existing order; place newly enabled master files in master block and ESPs at end.
+    new={x.casefold():x for x in selected}; out=[x for x in lines if slug(x) not in new]
+    remaining=list(new.values())
+    while remaining:
+        names={x.casefold() for x in remaining}; progressed=False
+        for name in list(remaining):
+            ismaster, deps=header(ix[name.casefold()])
+            if any(d.casefold() in names for d in deps): continue
+            val=('*' if starred else '')+name
+            if ismaster:
+                master_positions=[]
+                for i,x in enumerate(out):
+                    p=ix.get(slug(x))
+                    if p and header(p)[0]: master_positions.append(i)
+                at=max(master_positions,default=0)+1
+                # Allow a dependency flagged as non-master to precede this entry.
+                for i,x in enumerate(out):
+                    if slug(x) in {d.casefold() for d in deps}: at=max(at,i+1)
+                out.insert(at,val)
+            else: out.append(val)
+            remaining.remove(name); progressed=True; break
+        if not progressed: raise Problem('Circular dependency among selected plugins')
+    return out
+
+def check_order(root, old, new, extra=None):
+    a=issues(root,old['modlist.txt'],old['plugins.txt'])
+    b=issues(root,new['modlist.txt'],new['plugins.txt'],extra)
+    added=sorted(b-a)
+    if added: raise Problem('New dependency problems:\n'+'\n'.join(added[:20]))
+    ix=index(root,new['modlist.txt'],extra)
+    pos={slug(x):i for i,x in enumerate(new['loadorder.txt']) if x.strip() and not x.startswith('#')}
+    for x in active(new['plugins.txt']):
+        if x.casefold() not in ix: continue
+        if x.casefold() not in pos and x not in active(old['plugins.txt']): raise Problem(f'{x}: missing from loadorder.txt')
+        if x not in active(old['plugins.txt']):
+            for m in header(ix[x.casefold()])[1]:
+                if m.casefold() not in pos or pos[m.casefold()]>=pos[x.casefold()]: raise Problem(f'{x}: invalid loadorder.txt master {m}')
+
+def require_closed():
+    # Wine comm names may be truncated; inspect process executable/command line for current user.
+    if not Path('/proc').is_dir(): return
+    for p in Path('/proc').iterdir():
+        if not p.name.isdigit() or int(p.name)==os.getpid(): continue
+        try:
+            if p.stat().st_uid!=os.getuid(): continue
+            comm=(p/'comm').read_text().strip().lower()
+            if comm in ('falloutnv.exe','falloutnvlaunc','modorganizer.ex','modorganizer.exe','nvse_loader.exe','fallout3.exe','falloutlauncher','falloutlauncher.exe','fose_loader.exe','fallout3ng.exe','nvforever'):
+                raise Problem('Close Fallout and Mod Organizer 2 before changing profiles.')
+            args=(p/'cmdline').read_bytes().split(b'\0')
+            for arg in args[:4]:
+                s=arg.decode(errors='replace').replace('\\','/').split('/')[-1].lower()
+                if s in ('falloutnv.exe','falloutnvlauncher.exe','modorganizer.exe','nvse_loader.exe','fallout3.exe','falloutlauncher.exe','fose_loader.exe'):
+                    raise Problem('Close Fallout and Mod Organizer 2 before changing profiles.')
+        except (FileNotFoundError,PermissionError,ProcessLookupError): pass
+
+def transaction(root, changes, moves=(), action='change'):
+    # moves are source -> destination, with a transaction-local target if destination is None.
+    require_closed()
+    base=root/'backups'/'mo2-tui'; base.mkdir(parents=True,exist_ok=True)
+    b=Path(tempfile.mkdtemp(prefix=f'{time.time_ns():020d}-',dir=base))
+    records=[]; completed=[]
+    plan=[]
+    for i,(p,new) in enumerate(changes.items()):
+        old=p.read_bytes(); backup=b/f'config-{i}'; backup.write_bytes(old)
+        records.append({'path':str(p),'backup':str(backup),'after':hashlib.sha256(new).hexdigest()})
+    for i,(src,dst) in enumerate(moves):
+        dst=dst if dst is not None else b/f'removed-{i}'
+        if dst.exists() or not src.is_dir(): raise Problem(f'Invalid move: {src} -> {dst}')
+        # Staged install sources are temporary. Undo moves installed folders into backup instead.
+        undo= b/f'undone-install-{i}' if dst.parent==root/'mods' else src
+        plan.append({'src':str(src),'dst':str(dst),'undo':str(undo)})
+    journal={'action':action,'configs':records,'moves':plan,'state':'pending'}
+    jf=b/'journal.json'; jf.write_text(json.dumps(journal,indent=2))
+    try:
+        for m in plan:
+            Path(m['src']).rename(m['dst']); completed.append(m)
+        for p,new in changes.items(): atomic(p,new)
+        journal['state']='done'; jf.write_text(json.dumps(journal,indent=2))
+    except BaseException:
+        for r in records: atomic(Path(r['path']),Path(r['backup']).read_bytes())
+        for m in reversed(completed): Path(m['dst']).rename(m['src'])
+        journal['state']='failed'; jf.write_text(json.dumps(journal,indent=2)); raise
+    return b
+
+def rollback(root):
+    require_closed(); base=root/'backups'/'mo2-tui'
+    journals=sorted(base.glob('*/journal.json'),reverse=True)
+    for jf in journals:
+        j=json.loads(jf.read_text())
+        if j['state']=='pending': raise Problem(f'Interrupted transaction: inspect {jf} before undo.')
+        if j['state']=='done': break
+    else: raise Problem('No completed transactions to undo')
+    for r in j['configs']:
+        if not Path(r['path']).is_file() or digest(Path(r['path']))!=r['after']:
+            raise Problem('Configuration has changed since this transaction. Automatic undo refused.\n'+str(jf.parent))
+    for m in j['moves']:
+        if not Path(m['dst']).is_dir() or Path(m['undo']).exists(): raise Problem('Mod folders changed; automatic undo refused.')
+    current={Path(r['path']):Path(r['path']).read_bytes() for r in j['configs']}; completed=[]
+    try:
+        for m in reversed(j['moves']): Path(m['dst']).rename(m['undo']); completed.append(m)
+        for r in j['configs']: atomic(Path(r['path']),Path(r['backup']).read_bytes())
+        j['state']='undone'; jf.write_text(json.dumps(j,indent=2))
+    except BaseException:
+        for p,data in current.items(): atomic(p,data)
+        for m in reversed(completed): Path(m['undo']).rename(m['dst'])
+        raise
+    return f"Undid {j['action']}\n{jf.parent}"
+
+def load_profile(p): return {n:read(f) for n,f in profile_paths(p).items()}
+def changes_for(p, new):
+    out={}
+    for n,f in profile_paths(p).items():
+        before=f.read_bytes()
+        if read(f)!=new[n]: out[f]=render(new[n],before)
+    return out
+
+def apply_mod(root,p,folder,enable,selected=(),stage=None):
+    old=load_profile(p); new={k:list(v) for k,v in old.items()}; name=folder.name
+    new['modlist.txt']=change_mod(new['modlist.txt'],name,'+' if enable else '-')
+    extra={name:stage} if stage else None
+    ix=index(root,new['modlist.txt'],extra)
+    if enable:
+        for plugin in selected:
+            if plugin.casefold() not in ix: raise Problem(f'Selected plugin not found: {plugin}')
+        added=[x for x in selected if x.casefold() not in {s.casefold() for s in active(old['plugins.txt'])}]
+        for k in ('plugins.txt','loadorder.txt'):
+            # Preserve star-based profiles if encountered; FNV normally uses plain entries.
+            new[k]=arrange(new[k],added,ix,k=='plugins.txt' and any(x.startswith('*') for x in old[k]))
+    else:
+        gone=set(plugins(folder))-set(ix)
+        for k in ('plugins.txt','loadorder.txt'): new[k]=[x for x in new[k] if slug(x) not in gone]
+    check_order(root,old,new,extra)
+    ch=changes_for(p,new)
+    if not ch and stage is None: return 'No changes needed.'
+    b=transaction(root,ch,[(stage,folder)] if stage else [],'install '+name if stage else ('enable ' if enable else 'disable ')+name)
+    return f'Saved. Backup: {b}'
+
+def remove_mod(root,p,folder):
+    ch={}
+    for pr in profiles(root):
+        old=load_profile(pr); name=folder.name; state=mod_states(old['modlist.txt']).get(name)
+        if pr!=p and state=='+': raise Problem(f'Also enabled in {pr.name}. Disable there first.')
+        new={k:list(v) for k,v in old.items()}
+        new['modlist.txt']=change_mod(new['modlist.txt'],name,None)
+        ix=index(root,new['modlist.txt']); gone=set(plugins(folder))-set(ix)
+        for k in ('plugins.txt','loadorder.txt'): new[k]=[x for x in new[k] if slug(x) not in gone]
+        check_order(root,old,new); ch.update(changes_for(pr,new))
+    b=transaction(root,ch,[(folder,None)],'remove '+folder.name)
+    return f'Moved to recoverable backup: {b}'
+
+def clone_profile(root, profile, name):
+    require_closed()
+    if not name or name in ('.','..') or '/' in name or '\\' in name or any(ord(c)<32 for c in name): raise Problem('Invalid profile name')
+    dest=root/'profiles'/name
+    if any(x.name.casefold()==name.casefold() for x in dest.parent.iterdir()): raise Problem('Profile already exists')
+    with tempfile.TemporaryDirectory(dir=root) as temp:
+        stage=Path(temp)/name; stage.mkdir()
+        for p in profile.iterdir():
+            if p.is_file() and not p.is_symlink() and (p.name in CONFIGS or p.suffix.lower() in ('.ini','.txt') or p.name=='settings.ini'):
+                shutil.copy2(p,stage/p.name)
+        if not all((stage/n).is_file() for n in CONFIGS): raise Problem('Incomplete profile')
+        stage.rename(dest)
+    return dest
+
+def archives(root):
+    return sorted([p for p in (root/'downloads').iterdir() if p.is_file() and p.suffix.lower() in {'.zip','.7z','.rar'}],key=lambda p:p.stat().st_mtime,reverse=True) if (root/'downloads').is_dir() else []
+
+def safe_member(n):
+    p=PurePosixPath(n.replace('\\','/'))
+    if p.is_absolute() or '..' in p.parts or (p.parts and ':' in p.parts[0]) or '\\' in n or any(ord(c)<32 for c in n): raise Problem(f'Unsafe archive member: {n!r}')
+
+def extract(archive,stage):
+    if archive.suffix.lower()=='.zip':
+        with zipfile.ZipFile(archive) as z:
+            for i in z.infolist():
+                safe_member(i.filename)
+                if stat.S_ISLNK(i.external_attr>>16): raise Problem('Archive contains symlinks')
+            z.extractall(stage)
+    else:
+        tar=shutil.which('bsdtar')
+        if not tar: raise Problem('RAR/7z extraction requires bsdtar (libarchive).')
+        listing=subprocess.run([tar,'-tf',str(archive)],capture_output=True,text=True,check=True).stdout
+        for n in listing.splitlines(): safe_member(n)
+        subprocess.run([tar,'--no-same-owner','--no-same-permissions','-xf',str(archive),'-C',str(stage)],check=True,capture_output=True)
+    for p in stage.rglob('*'):
+        if p.is_symlink() or not (p.is_file() or p.is_dir()) or (p.is_file() and p.stat().st_nlink>1): raise Problem('Archive contains link or special file')
+        if p.name.casefold()=='fomod': raise Problem('FOMOD detected. Install with MO2 GUI to choose options.')
+    # Refuse ambiguous multi-option archives. Support Data wrapper and single nested folder.
+    markers={'meshes','textures','sound','music','nvse','config','keywords','menus','scripts','interface','mcm','video','shaders','strings','lsdata'}
+    base=stage
+    while True:
+        children=list(base.iterdir()); dirs=[p for p in children if p.is_dir()]
+        root_payload=any(p.is_file() and p.suffix.lower() in EXT|{'.bsa'} or p.is_dir() and p.name.casefold() in markers for p in children)
+        if root_payload: break
+        if len(dirs)==1: base=dirs[0]; continue
+        raise Problem('Cannot identify one unambiguous MO2 data folder. Use MO2 GUI.')
+    for d in base.iterdir():
+        if d.is_dir() and d.name.casefold() not in markers and any(x.suffix.lower() in EXT for x in d.rglob('*') if x.is_file()): raise Problem('Multiple plugin option directories; use MO2 GUI.')
+    return base
+
+class UI:
+    def __init__(self,s):
+        self.s=s; s.keypad(True); curses.curs_set(0)
+        try:
+            curses.start_color(); curses.use_default_colors()
+            curses.init_pair(1,curses.COLOR_CYAN,-1)
+            curses.init_pair(2,curses.COLOR_GREEN,-1)
+            curses.init_pair(3,curses.COLOR_YELLOW,-1)
+        except curses.error: pass
+    def line(self,y,x,text,attr=0):
+        h,w=self.s.getmaxyx()
+        if y>=0 and y<h and x<w-1:
+            try: self.s.addnstr(y,x,str(text),w-x-1,attr)
+            except curses.error: pass
+    def frame(self,title,sub=''):
+        self.s.erase(); self.line(0,1,' MO2 TUI | Fallout 3 / New Vegas / TTW ',curses.A_BOLD|curses.color_pair(1)); self.line(1,1,title,curses.A_BOLD); self.line(2,1,sub)
+    def choose(self,title,items,sub='',search=True):
+        # Items are (label, value) pairs.
+        query=''; at=0; top=0
+        while True:
+            visible=[(label,value) for label,value in items if query.casefold() in label.casefold()]
+            h,w=self.s.getmaxyx(); rows=max(1,h-6)
+            at=max(0,min(at,len(visible)-1)); top=max(0,min(top,at))
+            if at>=top+rows: top=at-rows+1
+            self.frame(title,sub)
+            self.line(3,1,f' {len(visible)}/{len(items)} items'+(f' | Filter: {query}' if query else ''))
+            for i,(label,value) in enumerate(visible[top:top+rows],top):
+                self.line(4+i-top,2,('> ' if i==at else '  ')+label,curses.A_REVERSE if i==at else 0)
+            self.line(h-2,1,'Up/Down  Enter: select  /: filter  Esc: back' if search else 'Up/Down  Enter: select  Esc: back',curses.A_DIM)
+            self.s.refresh(); key=self.s.getch()
+            if key in (27,): return None
+            if key in (curses.KEY_UP,ord('k')): at-=1
+            elif key in (curses.KEY_DOWN,ord('j')): at+=1
+            elif key==curses.KEY_PPAGE: at-=rows
+            elif key==curses.KEY_NPAGE: at+=rows
+            elif key==curses.KEY_HOME: at=0
+            elif key==curses.KEY_END: at=len(visible)-1
+            elif key in (10,13,curses.KEY_ENTER) and visible: return visible[at][1]
+            elif key==ord('/') and search:
+                q=self.ask('Filter',query)
+                if q is not None: query=q; at=top=0
+    def ask(self,label,default=''):
+        self.frame(label,'Enter to accept, Esc to cancel.'); value=default
+        curses.curs_set(1)
+        try:
+            while True:
+                self.line(4,1,' '*(max(1,self.s.getmaxyx()[1]-3)))
+                self.line(4,1,'> '+value[-max(1,self.s.getmaxyx()[1]-5):]); self.s.refresh()
+                key=self.s.get_wch()
+                if key=='\x1b': return None
+                if key in ('\n','\r') or key==curses.KEY_ENTER: return value.strip()
+                if key in ('\b','\x7f',curses.KEY_BACKSPACE): value=value[:-1]
+                elif isinstance(key,str) and key.isprintable(): value+=key
+        finally: curses.curs_set(0)
+    def message(self,title,message):
+        import textwrap
+        top=0
+        while True:
+            h,w=self.s.getmaxyx(); rows=max(1,h-5)
+            lines=[s for line in str(message).splitlines() for s in (textwrap.wrap(line,width=max(12,w-4),replace_whitespace=False) or [''])]
+            top=max(0,min(top,max(0,len(lines)-rows)))
+            self.frame(title)
+            for i,line in enumerate(lines[top:top+rows]): self.line(i+3,2,line)
+            self.line(h-1,1,'Up/Down to scroll | Enter/Esc to return',curses.A_DIM); self.s.refresh()
+            key=self.s.getch()
+            if key in (10,13,27,curses.KEY_ENTER): return
+            if key==curses.KEY_UP: top-=1
+            elif key==curses.KEY_DOWN: top+=1
+            elif key==curses.KEY_PPAGE: top-=rows
+            elif key==curses.KEY_NPAGE: top+=rows
+    def confirm(self,title,body):
+        self.message(title,body)
+        return self.choose(title,[('No — cancel',False),('Yes — apply',True)],search=False) is True
+    def select_plugins(self,folder):
+        files=list(plugins(folder).values()); selected=set()
+        if not files: return []
+        if len(files)==1: return [files[0].name]
+        while True:
+            choices=[(f'[{"x" if p.name in selected else " "}] {p.name}',p.name) for p in files]
+            choices.insert(0,('Apply selected plugins','@apply'))
+            choice=self.choose('Choose plugins to activate',choices,'Toggle each plugin with Enter. Review optional variants.')
+            if choice is None: return None
+            if choice=='@apply': return sorted(selected)
+            if choice in selected: selected.remove(choice)
+            else: selected.add(choice)
+    def download(self,root):
+        value=self.ask(f'Nexus mod ID or {DOMAIN} mod URL')
+        if not value: return
+        m=re.fullmatch(r'\d+',value) or re.fullmatch(r'https://(?:www\.)?nexusmods\.com/'+DOMAIN+r'/mods/(\d+)(?:[/?#].*)?',value)
+        if not m: raise Problem('Enter a numeric ID or a Nexus URL for this game.')
+        mod=int(m.group(1) if m.lastindex else m.group(0))
+        self.frame('Fetching Nexus files',str(mod)); self.s.refresh()
+        files=[f for f in nexus.files(DOMAIN,mod) if f.get('category_name') in ('MAIN','OPTIONAL','UPDATE','MISCELLANEOUS','OLD_VERSION')]
+        rank={'MAIN':0,'OPTIONAL':1,'UPDATE':2,'MISCELLANEOUS':3,'OLD_VERSION':4}
+        files.sort(key=lambda f:(rank.get(f.get('category_name'),9),-f['file_id']))
+        selected=self.choose('Select Nexus file',[(f"{f.get('category_name')} | {f.get('name')} v{f.get('version')} | {f['file_id']}",f) for f in files])
+        if selected is not None:
+            self.frame('Downloading',selected['file_name']); self.s.refresh()
+            self.message('Nexus',nexus.download(root,DOMAIN,mod,selected))
+    def install(self,root,p):
+        archive=self.choose('Install downloaded archive',[(f.name,f) for f in archives(root)],f'{root.name} | {p.name}')
+        if archive is None: return
+        require_closed(); default=re.split(r'[- ]\d{4,}(?:[- ]|$)',archive.stem,maxsplit=1)[0].strip()
+        name=self.ask('Name of new MO2 mod folder',default)
+        if not name: return
+        if name in ('.','..') or '/' in name or '\\' in name or name[0] in '+-#' or any(ord(c)<32 for c in name): raise Problem('Invalid mod folder name')
+        dest=root/'mods'/name
+        if any(x.name.casefold()==name.casefold() for x in (root/'mods').iterdir()): raise Problem('Mod already exists. This version does not overwrite existing mods.')
+        self.frame('Inspecting archive',archive.name); self.s.refresh()
+        with tempfile.TemporaryDirectory(dir=root,prefix='.mo2-tui-stage-') as tmp:
+            stage=extract(archive,Path(tmp))
+            chosen=self.select_plugins(stage)
+            if chosen is None: return
+            if not self.confirm('Install and enable?',f'{name}\nProfile: {p.name}\nPlugins: '+(', '.join(chosen) or '(none)')+'\nArchive: '+archive.name): return
+            # Keep Nexus identity for update tracking in MO2 when sidecar is present.
+            meta=Path(str(archive)+'.meta')
+            if meta.is_file() and not (stage/'meta.ini').exists():
+                import configparser
+                c=configparser.ConfigParser(interpolation=None); c.read(meta,encoding='utf-8-sig')
+                g=c['General'] if c.has_section('General') else {}
+                clean=lambda x:str(x).replace('\n',' ').replace('\r',' ')
+                (stage/'meta.ini').write_text('[General]\n'+'\n'.join(f'{k}={clean(v)}' for k,v in {'gameName':DOMAIN,'modid':g.get('modid','0'),'version':g.get('version',''),'installationFile':archive.name,'repository':'Nexus'}.items())+'\n')
+            self.message('Installation',apply_mod(root,p,dest,True,chosen,stage))
+    def manage(self,root,p):
+        while True:
+            ml=mod_states(read(p/'modlist.txt'))
+            folder=self.choose('Installed mods',[(f'[{"ON" if ml.get(m.name)=="+" else "off"}] {m.name}',m) for m in mods(root)],f'{root.name} | {p.name}')
+            if folder is None: return
+            enabled=ml.get(folder.name)=='+'
+            action=self.choose(folder.name,[('Inspect files and masters','info'),('Disable in this profile' if enabled else 'Enable in this profile','toggle'),('Enable selected plugins','enable'),('Remove mod from instance (recoverable)','remove')],search=False)
+            if action is None: continue
+            try:
+                if action=='info':
+                    out=[]
+                    for f in plugins(folder).values():
+                        try: out.append(f.name+'\n  Masters: '+(', '.join(header(f)[1]) or '(none)'))
+                        except Problem as e: out.append(str(e))
+                    self.message(folder.name,'\n'.join(out) or 'No ESM/ESP plugins in root; likely asset or script-only mod.')
+                elif action in ('toggle','enable'):
+                    turn_on=not enabled or action=='enable'; chosen=self.select_plugins(folder) if turn_on else []
+                    if chosen is not None and self.confirm('Change active profile?',f'{"Enable" if turn_on else "Disable"} {folder.name}\n{p.name}\nPlugin selection: '+(', '.join(chosen) or '(none)')):
+                        self.message('Profile change',apply_mod(root,p,folder,turn_on,chosen))
+                elif action=='remove' and self.confirm('Remove mod?',f'{folder.name}\nThis removes its profile entries and moves the entire folder into a recoverable backup. Refuses if another profile has it enabled.'):
+                    self.message('Removal',remove_mod(root,p,folder))
+            except (Problem,OSError,ValueError,subprocess.CalledProcessError,zipfile.BadZipFile) as e: self.message('Action refused / failed',str(e))
+    def profile_menu(self,root,p):
+        while True:
+            state=mod_states(read(p/'modlist.txt')); count=sum(x=='+' for x in state.values())
+            action=self.choose(f'{root.name} / {p.name}',[
+                (f'Manage installed mods ({count} enabled)','manage'),('Download from Nexus','download'),('Install downloaded archive','install'),('View active plugin load order','plugins'),('Audit active plugin dependencies','audit'),('Duplicate profile (configuration only)','clone'),('Undo last TUI transaction in this instance','undo')],f'{len(active(read(p/"plugins.txt")))} active plugins',search=False)
+            if action is None: return
+            try:
+                if action=='manage': self.manage(root,p)
+                elif action=='download': self.download(root)
+                elif action=='install': self.install(root,p)
+                elif action=='plugins': self.message('Active plugins','\n'.join(f'{i:02X}  {v}' for i,v in enumerate(active(read(p/'plugins.txt')))))
+                elif action=='audit':
+                    old=load_profile(p); found=sorted(issues(root,old['modlist.txt'],old['plugins.txt']))
+                    self.message('Master dependency audit','\n'.join(found) if found else 'No missing active masters, missing plugin files or master-order problems detected.\nThis is not a record-level conflict check.')
+                elif action=='clone':
+                    name=self.ask('New profile name')
+                    if name and self.confirm('Duplicate profile?', 'Copy profile configuration and INI files; do not copy saves. Original remains unchanged.'):
+                        self.message('Profile',str(clone_profile(root,p,name)))
+                elif action=='undo' and self.confirm('Undo latest change?',f'Undo most recent completed TUI action for {root.name}, even if it targeted a different profile. Refuses if the affected configuration was modified afterward.'):
+                    self.message('Rollback',rollback(root))
+            except (Problem,OSError,ValueError,subprocess.CalledProcessError,zipfile.BadZipFile) as e: self.message('Action refused / failed',str(e))
+    def secret(self,label):
+        value=''; curses.curs_set(1)
+        try:
+            while True:
+                self.frame(label,'Input hidden; Enter to validate, Esc to cancel.')
+                self.line(4,1,'*'*min(len(value),max(1,self.s.getmaxyx()[1]-3))); self.s.refresh()
+                k=self.s.get_wch()
+                if k=='\x1b': return None
+                if k in ('\n','\r') or k==curses.KEY_ENTER: return value.strip()
+                if k in ('\b','\x7f',curses.KEY_BACKSPACE): value=value[:-1]
+                elif isinstance(k,str) and k.isprintable(): value+=k
+        finally: curses.curs_set(0)
+    def settings_menu(self):
+        while True:
+            a=self.choose('Settings',[('Set or refresh Nexus API key','key'),('Validate Nexus account','validate'),('Remove stored key','remove')],search=False)
+            if a is None: return
+            try:
+                if a=='key':
+                    k=self.secret('Personal Nexus API key')
+                    if k: self.message('Nexus', 'Validated. Premium: '+str(bool(nexus.set_key(k).get('is_premium'))))
+                elif a=='validate': self.message('Nexus','Validated. Premium: '+str(bool(nexus.validate().get('is_premium'))))
+                elif self.confirm('Remove stored credential?','Removes the MO2 TUI key only. Any legacy downloader key is separate.'):
+                    nexus.key_path().unlink(missing_ok=True)
+            except (ValueError,OSError) as e: self.message('Settings',str(e))
+    def register_menu(self,discover=False):
+        base=self.ask('MO2 data directory or parent directory' if discover else 'Existing MO2 data directory')
+        if not base: return
+        root=self.choose('Discovered instances',[(str(p),p) for p in settings.discover(base)]) if discover else Path(base)
+        if root is None: return
+        game=self.choose('Game',[(v[0],k) for k,v in settings.GAMES.items()],search=False)
+        if game is None: return
+        data=self.ask('Actual game Data directory (contains base ESM)')
+        if data: self.message('Registered',str(settings.register(root,game,data)))
+    def steam_menu(self):
+        accounts=[]
+        for r in settings.steam_roots():
+            for p in (r/'userdata').glob('*/config'):
+                if p.parent.name.isdigit(): accounts.append((str(p),p/'shortcuts.vdf'))
+        custom='@custom'
+        target=self.choose('Steam account config',accounts+[('Enter custom Steam account config directory',custom)])
+        if target is None: return
+        if target==custom:
+            value=self.ask('Steam userdata account config directory')
+            if not value: return
+            target=Path(value).expanduser()/'shortcuts.vdf'
+        launcher=self.ask('Existing executable Linux MO2/game launcher (full path)')
+        if not launcher: return
+        name=self.ask('Steam library display name')
+        if not name: return
+        args=self.ask('Optional launcher arguments')
+        if args is None: return
+        if self.confirm('Create non-Steam shortcut?',f'{name}\n{launcher} {args}\n{target}\nSteam must be fully closed. This does not change official playtime tracking or Proton configuration.'):
+            appid,b=steam.create(target,name,launcher,args); self.message('Shortcut created',f'ID: {appid}\nBackup: {b}\nRestart Steam to see entry.')
+    def run(self):
+        global GAME,DOMAIN
+        while True:
+            a=self.choose('Main menu',[('Manage registered instances','manage'),('Register existing MO2 instance','register'),('Discover instances in a directory','discover'),('Unregister instance (does not delete files)','unregister'),('Create Steam library shortcut','steam'),('Settings / Nexus authentication','settings'),('Exit','exit')],search=False)
+            if a in (None,'exit'): return
+            try:
+                if a=='settings': self.settings_menu(); continue
+                if a in ('register','discover'): self.register_menu(a=='discover'); continue
+                if a=='steam': self.steam_menu(); continue
+                records=settings.load()
+                root=self.choose('Registered instances',[(f"{Path(p).name} | {settings.GAMES[v['game']][0]} | {p}",Path(p)) for p,v in records.items()])
+                if root is None: continue
+                if a=='unregister':
+                    if self.confirm('Unregister?',str(root)): settings.unregister(root)
+                    continue
+                record=records[str(root)]; GAME=Path(record['data']); DOMAIN='newvegas' if record['game']=='ttw' else record['game']
+                while True:
+                    p=self.choose('Select profile',[(x.name,x) for x in profiles(root)],root.name)
+                    if p is None: break
+                    self.profile_menu(root,p)
+            except (Problem,OSError,ValueError,KeyError,subprocess.CalledProcessError,zipfile.BadZipFile) as e: self.message('Action failed',str(e))
+
+def main():
+    if len(sys.argv)>1 and sys.argv[1] in ('--help','-h'):
+        print('mo2-tui: interactive Fallout 3 / New Vegas / TTW MO2 companion. Run in a terminal with a TTY.'); return
+    if not sys.stdin.isatty(): sys.exit('Run mo2-tui in a terminal (SSH: ssh -t ...).')
+    try: curses.wrapper(lambda s:UI(s).run())
+    except KeyboardInterrupt: pass
