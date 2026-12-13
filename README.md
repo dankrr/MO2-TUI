@@ -15,8 +15,8 @@ From the checkout, run `python3 -m mo2_tui`. To install as a command, use `pipx 
 1. Close Fallout and MO2 before changing profile data. Run the manager in a terminal or via SSH with a PTY (`ssh -t HOST`).
 2. Register an existing MO2 data directory containing `mods` and `profiles`, or discover instances by selecting a parent directory. Select the game. The manager detects Steam installations using library and app manifests (including secondary libraries, Flatpak Steam and Fallout 3 GOTY), and checks for the expected base ESM. Press Enter to accept, Up/Down to switch detected installations, or Ctrl+E (or E) to enter a custom `Data` path. If nothing is detected, enter the path manually. TTW uses the New Vegas Nexus domain and game data.
 3. In Settings, enter a personal Nexus API key (https://www.nexusmods.com/users/myaccount?tab=api). It is masked, validated before replacement, and stored with mode 0600 under `$XDG_CONFIG_HOME/mo2-tui` (defaults to `~/.config/mo2-tui`). Premium is required for unattended Nexus downloads. Existing external downloader credentials are not automatically read; enter the key once in this app.
-4. Select an instance and profile. Use **Batch Nexus download / install** to paste multiple Nexus mod IDs or game-specific URLs. Download only, or download and install into the selected profile. Choose compatibility patches and optional plugin variants manually.
-5. Manage installed mods, inspect masters, view active plugins, duplicate profile configuration without copying saves, or undo the most recent completed mod transaction. `/` filters lists; arrows navigate; Enter selects; Esc goes back.
+4. Select an instance and profile. Use **Batch Nexus download / install** to paste multiple Nexus mod IDs or game-specific URLs. Download only, or download and install into the selected profile. Choose compatibility patches and optional plugin variants manually. Registered instances appear directly in the main menu, and single-profile instances open without an additional selection screen.
+5. Manage installed mods, inspect masters, view active plugins, duplicate profile configuration without copying saves, or undo the most recent completed mod transaction. Space or Enter opens menu items; Left/Esc goes back. Press `/` to filter in place; Ctrl+U clears the filter. Space toggles installed mods or file checkboxes; Enter opens mod actions or applies a multi-selection.
 
 ## Batch downloads and installation
 
@@ -28,7 +28,7 @@ https://www.nexusmods.com/newvegas/mods/73946
 https://www.nexusmods.com/newvegas/mods/83781?tab=files&file_id=1000133921
 ```
 
-Enter adds a line; Ctrl+D or Enter on an empty line reviews the queue. Select download-only or download-and-install. A unique main file is preselected; choose other variants and patches explicitly. A URL with a file_id selects that exact available file. Duplicate mod/file requests are deduplicated and URLs for a different game are rejected. Review the queue before any downloads begin.
+Enter adds a line; Ctrl+D or Enter on an empty line reviews the queue. Select download-only or download-and-install. A unique main file is preselected; use Space to toggle variants and patches, then Enter to apply or Esc to skip. A URL with a file_id selects that exact available file. Duplicate mod/file requests are deduplicated and URLs for a different game are rejected. Review the queue before any downloads begin.
 
 Installations run sequentially in queue order, prompting for the mod name, plugin choices and confirmation for each archive. Existing downloads are reused. Each successful installation has its own normal backup/undo transaction; the batch is not atomic, and failed or skipped items are reported in the final summary. Install prerequisites before dependent mods. FOMOD installers and ambiguous archives still require MO2; automatic dependency downloads, compatibility patch suggestions and updates are not supported.
 
