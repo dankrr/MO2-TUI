@@ -231,3 +231,24 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual(settings.preferred_profiles([first,last],record['last_profile']),[last,first])
                 self.assertEqual(settings.preferred_profiles([first],record['last_profile']),[first])
                 self.assertEqual(settings.preferred_profiles([first,last]),[first,last])
+
+    def test_move_mode_preview_and_cancel(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock()
+        order=['Alpha','Beta','Gamma']
+        ui.s.getch.side_effect=[core.curses.KEY_UP,ord('m')]
+        self.assertEqual(ui.move_order('Move',order,'Beta'),['Beta','Alpha','Gamma'])
+        ui.s.getch.side_effect=[core.curses.KEY_DOWN,27]
+        self.assertIsNone(ui.move_order('Move',order,'Beta'))
+        self.assertEqual(order,['Alpha','Beta','Gamma'])
+    def test_mod_action_hotkeys(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock(); state={}
+        keys={ord('m'):'@move',ord('d'):'@disable',ord('U'):'@remove'}
+        items=[('[ON] Alpha','Alpha'),('[ON] Beta','Beta')]
+        ui.s.get_wch.side_effect=[core.curses.KEY_DOWN,'m']
+        self.assertEqual(ui.choose('Mods',items,state=state,space_action=True,shortcuts=keys),('@move','Beta'))
+        ui.s.get_wch.side_effect=['d']
+        self.assertEqual(ui.choose('Mods',items,state=state,space_action=True,shortcuts=keys),('@disable','Beta'))
+        ui.s.get_wch.side_effect=['U']
+        self.assertEqual(ui.choose('Mods',items,state=state,space_action=True,shortcuts=keys),('@remove','Beta'))
