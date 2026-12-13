@@ -380,23 +380,98 @@ class UI:
             if choice=='@apply': return sorted(selected)
             if choice in selected: selected.remove(choice)
             else: selected.add(choice)
-    def download(self,root):
-        value=self.ask(f'Nexus mod ID or {DOMAIN} mod URL')
+    def batch_input(self):
+        """Accept multiline pastes without starting downloads on each newline."""
+        rows=[]; value=''
+        curses.curs_set(1)
+        try:
+            while True:
+                h,w=self.s.getmaxyx()
+                self.frame('Nexus batch queue','Paste mod IDs or full URLs (spaces, commas or newlines)')
+                visible=rows[-max(1,h-8):]
+                for i,row in enumerate(visible): self.line(3+i,1,row)
+                self.line(max(4,h-4),1,'> '+value[-max(1,w-5):])
+                self.line(h-2,1,'Enter: add line | Ctrl+D: review | Ctrl+U: clear line | Esc: cancel')
+                self.s.refresh(); key=self.s.get_wch()
+                if key=='\x1b': return None
+                if key=='\x04': return '\n'.join(rows+[value])
+                if key in ('\n','\r') or key==curses.KEY_ENTER:
+                    if value.strip(): rows.append(value); value=''
+                    elif rows: return '\n'.join(rows)
+                elif key=='\x15': value=''
+                elif key in ('\b','\x7f',curses.KEY_BACKSPACE): value=value[:-1]
+                elif isinstance(key,str) and key.isprintable(): value+=key
+        finally: curses.curs_set(0)
+    def select_nexus_files(self,mod,records,exact=None):
+        if exact is not None:
+            chosen=[f for f in records if int(f['file_id'])==exact]
+            if len(chosen)!=1: raise Problem(f'Mod {mod}: requested file ID not available.')
+            return chosen
+        selected=nexus.default_files(records)
+        while True:
+            items=[('Confirm selected files ('+str(len(selected))+')','@apply'),
+                   ('Skip this mod','@skip')]
+            for f in records:
+                fid=int(f['file_id'])
+                items.append((f"[{'x' if fid in selected else ' '}] {f.get('category_name')} | {f.get('name')} v{f.get('version')} | {fid}",fid))
+            choice=self.choose(f'Nexus mod {mod}: select files',items,'Enter toggles a file. Optional patches are not preselected.')
+            if choice in (None,'@skip'): return []
+            if choice=='@apply':
+                return [f for f in records if int(f['file_id']) in selected]
+            if choice in selected: selected.remove(choice)
+            else: selected.add(choice)
+    def download(self,root,p):
+        value=self.batch_input()
         if not value: return
-        m=re.fullmatch(r'\d+',value) or re.fullmatch(r'https://(?:www\.)?nexusmods\.com/'+DOMAIN+r'/mods/(\d+)(?:[/?#].*)?',value)
-        if not m: raise Problem('Enter a numeric ID or a Nexus URL for this game.')
-        mod=int(m.group(1) if m.lastindex else m.group(0))
-        self.frame('Fetching Nexus files',str(mod)); self.s.refresh()
-        files=[f for f in nexus.files(DOMAIN,mod) if f.get('category_name') in ('MAIN','OPTIONAL','UPDATE','MISCELLANEOUS','OLD_VERSION')]
-        rank={'MAIN':0,'OPTIONAL':1,'UPDATE':2,'MISCELLANEOUS':3,'OLD_VERSION':4}
-        files.sort(key=lambda f:(rank.get(f.get('category_name'),9),-f['file_id']))
-        selected=self.choose('Select Nexus file',[(f"{f.get('category_name')} | {f.get('name')} v{f.get('version')} | {f['file_id']}",f) for f in files])
-        if selected is not None:
-            self.frame('Downloading',selected['file_name']); self.s.refresh()
-            self.message('Nexus',nexus.download(root,DOMAIN,mod,selected))
+        requests=nexus.parse_batch(value,DOMAIN)
+        if not requests: return
+        mode=self.choose('Batch action',[('Download only','download'),('Download, install and enable in this profile','install')],p.name,search=False)
+        if mode is None: return
+        if mode=='install': require_closed()
+        queue=[]; seen=set(); results=[]; cache={}
+        for mod,exact in requests:
+            try:
+                self.frame('Fetching Nexus files',str(mod)); self.s.refresh()
+                if mod not in cache: cache[mod]=nexus.files(DOMAIN,mod)
+                records=nexus.selectable_files(cache[mod])
+                # An explicitly requested archived file may not be in the general list.
+                if exact is not None: records=cache[mod]
+                chosen=self.select_nexus_files(mod,records,exact)
+                if not chosen: results.append(f'Mod {mod}: skipped')
+                for f in chosen:
+                    pair=(mod,int(f['file_id']))
+                    if pair not in seen:
+                        seen.add(pair); queue.append((mod,f))
+            except (Problem,ValueError,OSError,KeyError):
+                results.append(f'Mod {mod}: file lookup or selection failed')
+        if not queue:
+            self.message('Batch summary','\n'.join(results) or 'No files selected.')
+            return
+        review='\n'.join(f"{mod} / {f['file_id']} | {f.get('name')} v{f.get('version')}" for mod,f in queue)
+        if not self.confirm('Run batch queue?',f'{mode} | {p.name}\n{review}\nFiles run in this order. Installation is per mod, not one atomic batch.'): return
+        downloaded=[]
+        for mod,f in queue:
+            try:
+                self.frame('Downloading',f['file_name']); self.s.refresh()
+                result=nexus.download(root,DOMAIN,mod,f)
+                results.append(result)
+                downloaded.append((mod,f,root/'downloads'/f['file_name']))
+            except (Problem,ValueError,OSError,KeyError):
+                results.append(f"Mod {mod} / file {f['file_id']}: download failed")
+        if mode=='install':
+            for mod,f,archive in downloaded:
+                try:
+                    result=self.install_archive(root,p,archive)
+                    results.append(f'{archive.name}: '+('installed and enabled' if result else 'installation skipped'))
+                except (Problem,OSError,ValueError,subprocess.CalledProcessError,zipfile.BadZipFile) as e:
+                    results.append(f'{archive.name}: installation refused ({e})')
+        self.message('Batch summary','\n'.join(results))
     def install(self,root,p):
         archive=self.choose('Install downloaded archive',[(f.name,f) for f in archives(root)],f'{root.name} | {p.name}')
         if archive is None: return
+        result=self.install_archive(root,p,archive)
+        if result: self.message('Installation',result)
+    def install_archive(self,root,p,archive):
         require_closed(); default=re.split(r'[- ]\d{4,}(?:[- ]|$)',archive.stem,maxsplit=1)[0].strip()
         name=self.ask('Name of new MO2 mod folder',default)
         if not name: return
@@ -417,7 +492,7 @@ class UI:
                 g=c['General'] if c.has_section('General') else {}
                 clean=lambda x:str(x).replace('\n',' ').replace('\r',' ')
                 (stage/'meta.ini').write_text('[General]\n'+'\n'.join(f'{k}={clean(v)}' for k,v in {'gameName':DOMAIN,'modid':g.get('modid','0'),'version':g.get('version',''),'installationFile':archive.name,'repository':'Nexus'}.items())+'\n')
-            self.message('Installation',apply_mod(root,p,dest,True,chosen,stage))
+            return apply_mod(root,p,dest,True,chosen,stage)
     def manage(self,root,p):
         while True:
             ml=mod_states(read(p/'modlist.txt'))
@@ -444,11 +519,11 @@ class UI:
         while True:
             state=mod_states(read(p/'modlist.txt')); count=sum(x=='+' for x in state.values())
             action=self.choose(f'{root.name} / {p.name}',[
-                (f'Manage installed mods ({count} enabled)','manage'),('Download from Nexus','download'),('Install downloaded archive','install'),('View active plugin load order','plugins'),('Audit active plugin dependencies','audit'),('Duplicate profile (configuration only)','clone'),('Undo last TUI transaction in this instance','undo')],f'{len(active(read(p/"plugins.txt")))} active plugins',search=False)
+                (f'Manage installed mods ({count} enabled)','manage'),('Batch Nexus download / install','download'),('Install downloaded archive','install'),('View active plugin load order','plugins'),('Audit active plugin dependencies','audit'),('Duplicate profile (configuration only)','clone'),('Undo last TUI transaction in this instance','undo')],f'{len(active(read(p/"plugins.txt")))} active plugins',search=False)
             if action is None: return
             try:
                 if action=='manage': self.manage(root,p)
-                elif action=='download': self.download(root)
+                elif action=='download': self.download(root,p)
                 elif action=='install': self.install(root,p)
                 elif action=='plugins': self.message('Active plugins','\n'.join(f'{i:02X}  {v}' for i,v in enumerate(active(read(p/'plugins.txt')))))
                 elif action=='audit':
