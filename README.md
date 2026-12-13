@@ -18,6 +18,10 @@ From the checkout, run `python3 -m mo2_tui`. To install as a command, use `pipx 
 4. Select an instance and profile. Use **Batch Nexus download / install** to paste multiple Nexus mod IDs or game-specific URLs. Download only, or download and install into the selected profile. Choose compatibility patches and optional plugin variants manually. Registered instances appear directly in the main menu, and single-profile instances open without an additional selection screen.
 5. Manage installed mods, inspect masters, view active plugins, duplicate profile configuration without copying saves, or undo the most recent completed mod transaction. Space or Enter opens menu items; Left/Esc goes back. Press `/` to filter in place; Ctrl+U clears the filter. Space toggles installed mods or file checkboxes; Enter opens mod actions or applies a multi-selection.
 
+## Terminal colors
+
+The interface uses your terminal's ANSI palette: cyan for navigation and focus, green for enabled mods and successful actions, muted text for disabled entries, yellow for caution or skipped items, red for batch errors, and magenta for contextual subtitles. Focus and checkbox states remain readable without color. Color is automatic when supported by curses; run `NO_COLOR=1 python3 -m mo2_tui` to disable it. No terminal theme changes or extra dependencies are required.
+
 ## Batch downloads and installation
 
 In a profile, select **Batch Nexus download / install** and paste IDs, URLs, or a mixture, separated by spaces, commas, semicolons or newlines. For example:
