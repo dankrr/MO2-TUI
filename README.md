@@ -13,7 +13,7 @@ From the checkout, run `python3 -m mo2_tui`. To install as a command, use `pipx 
 ## Getting started
 
 1. Close Fallout and MO2 before changing profile data. Run the manager in a terminal or via SSH with a PTY (`ssh -t HOST`).
-2. Register an existing MO2 data directory containing `mods` and `profiles`, or discover instances by selecting a parent directory. Select the game and the actual game `Data` directory containing its base ESM. TTW uses the New Vegas Nexus domain and game data.
+2. Register an existing MO2 data directory containing `mods` and `profiles`, or discover instances by selecting a parent directory. Select the game. The manager detects Steam installations using library and app manifests (including secondary libraries, Flatpak Steam and Fallout 3 GOTY), and checks for the expected base ESM. Press Enter to accept, Up/Down to switch detected installations, or Ctrl+E (or E) to enter a custom `Data` path. If nothing is detected, enter the path manually. TTW uses the New Vegas Nexus domain and game data.
 3. In Settings, enter a personal Nexus API key (https://www.nexusmods.com/users/myaccount?tab=api). It is masked, validated before replacement, and stored with mode 0600 under `$XDG_CONFIG_HOME/mo2-tui` (defaults to `~/.config/mo2-tui`). Premium is required for unattended Nexus downloads. Existing external downloader credentials are not automatically read; enter the key once in this app.
 4. Select an instance and profile. Download a file by Nexus mod ID or game-specific URL, then use **Install downloaded archive** to review and activate it. Choose the correct compatibility patches and optional plugin variants manually.
 5. Manage installed mods, inspect masters, view active plugins, duplicate profile configuration without copying saves, or undo the most recent completed mod transaction. `/` filters lists; arrows navigate; Enter selects; Esc goes back.
@@ -44,6 +44,6 @@ Core modules: `core.py` (TUI and profile operations), `settings.py` (registry), 
 
 ## Roadmap
 
-FOMOD support, supported launcher generation, automatic Steam library/game discovery, LOOT integration, richer load-order editing, automatic updates, record-level conflict checks, and broader integration tests. Fallout 3, New Vegas and TTW remain the intended scope.
+FOMOD support, supported launcher generation, LOOT integration, richer load-order editing, automatic updates, record-level conflict checks, and broader integration tests. Fallout 3, New Vegas and TTW remain the intended scope.
 
 MIT licensed. Not affiliated with Mod Organizer 2, Bethesda, Valve or Nexus Mods.
