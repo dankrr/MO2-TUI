@@ -90,3 +90,42 @@ class IntegrationTests(unittest.TestCase):
         with patch.object(settings,'steam_game_data',return_value=[]):
             ui.ask.return_value='/manual/Data'
             self.assertEqual(ui.game_data_menu('ttw'),'/manual/Data')
+
+    def test_nexus_batch_parsing(self):
+        self.assertEqual(nexus.parse_batch(
+            '73438, https://www.nexusmods.com/newvegas/mods/74052?tab=files\n'
+            '73438; https://nexusmods.com/newvegas/mods/73946?tab=files&file_id=123',
+            'newvegas'),[(73438,None),(74052,None),(73946,123)])
+        self.assertEqual(nexus.parse_batch('1 2 1','fallout3'),[(1,None),(2,None)])
+        for invalid in ('0','https://example.com/newvegas/mods/1',
+                        'https://www.nexusmods.com/fallout3/mods/1',
+                        'https://www.nexusmods.com/newvegas/mods/1?file_id=0'):
+            with self.assertRaises(ValueError): nexus.parse_batch(invalid,'newvegas')
+    def test_nexus_batch_selection(self):
+        ui=object.__new__(core.UI); ui.choose=Mock()
+        main={'file_id':1,'category_name':'MAIN','name':'Main'}
+        patch_file={'file_id':2,'category_name':'OPTIONAL','name':'Patch'}
+        ui.choose.side_effect=[2,'@apply']
+        self.assertEqual(ui.select_nexus_files(42,[main,patch_file]),[main,patch_file])
+        self.assertEqual(ui.select_nexus_files(42,[main,patch_file],2),[patch_file])
+        self.assertEqual(nexus.default_files([main,dict(main,file_id=3)]),set())
+        with self.assertRaises(core.Problem): ui.select_nexus_files(42,[main],2)
+    def test_nexus_batch_download_install(self):
+        ui=object.__new__(core.UI)
+        ui.s=Mock(); ui.frame=Mock(); ui.message=Mock()
+        ui.batch_input=Mock(return_value='1 2 1 3')
+        ui.choose=Mock(return_value='install'); ui.confirm=Mock(return_value=True)
+        ui.select_nexus_files=Mock(side_effect=lambda mod,records,exact:records)
+        ui.install_archive=Mock(return_value='Saved')
+        def record(domain,mod):
+            return [{'file_id':mod,'category_name':'MAIN','file_name':f'{mod}.zip'}]
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t); profile=root/'profiles/Default'
+            with patch.object(core,'DOMAIN','newvegas'), patch.object(core,'require_closed'), \
+                 patch.object(nexus,'files',side_effect=record), \
+                 patch.object(nexus,'download',side_effect=['Downloaded 1.zip',ValueError('failed'),'Already downloaded: 3.zip']) as download:
+                ui.download(root,profile)
+                self.assertEqual(download.call_count,3)
+                self.assertEqual([c.args[2].name for c in ui.install_archive.call_args_list],['1.zip','3.zip'])
+                self.assertIn('download failed',ui.message.call_args.args[1])
+                self.assertIn('installed and enabled',ui.message.call_args.args[1])
