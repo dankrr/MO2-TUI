@@ -252,3 +252,37 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(ui.choose('Mods',items,state=state,space_action=True,shortcuts=keys),('@disable','Beta'))
         ui.s.get_wch.side_effect=['U']
         self.assertEqual(ui.choose('Mods',items,state=state,space_action=True,shortcuts=keys),('@remove','Beta'))
+
+    def test_tab_switch_preserves_filter_and_focus(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock()
+        mods=[('Casino first','a'),('Casino second','b'),('Other','c')]
+        mod_state={}; plugin_state={}
+        ui.s.get_wch.side_effect=['/','C','a','s', '\n',core.curses.KEY_DOWN,'\t']
+        self.assertEqual(ui.choose('Mods',mods,state=mod_state,tab='Mods'),'@tab')
+        self.assertEqual(mod_state['query'],'Cas')
+        self.assertEqual(mod_state['value'],'b')
+        ui.s.get_wch.side_effect=['\t']
+        self.assertEqual(ui.choose('Plugins',[('First.esp','p')],state=plugin_state,tab='Plugins'),'@tab')
+        self.assertEqual(plugin_state['value'],'p')
+        ui.s.get_wch.side_effect=['\n']
+        self.assertEqual(ui.choose('Mods',mods,state=mod_state,tab='Mods'),'b')
+    def test_tab_switch_with_no_matches(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock(); state={'query':'missing','value':'a'}
+        ui.s.get_wch.side_effect=['\t']
+        self.assertEqual(ui.choose('Mods',[('Alpha','a')],state=state,tab='Mods'),'@tab')
+        self.assertEqual(state['query'],'missing')
+        self.assertNotIn('value',state)
+    def test_combined_manager_reuses_tab_state(self):
+        ui=object.__new__(core.UI)
+        root=Path('/tmp/instance'); profile=root/'profiles/Default'
+        ui.mod_menu=Mock(side_effect=['@tab',None])
+        ui.plugin_menu=Mock(return_value='@tab')
+        ui.manage(root,profile)
+        first=ui.mod_menu.call_args_list[0].args[2]
+        second=ui.mod_menu.call_args_list[1].args[2]
+        self.assertIs(first,second)
+        self.assertIsNot(first,ui.plugin_menu.call_args.args[2])
+        self.assertEqual(ui.mod_menu.call_count,2)
+        self.assertEqual(ui.plugin_menu.call_count,1)
