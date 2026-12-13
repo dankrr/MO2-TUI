@@ -751,12 +751,19 @@ class UI:
                 root=Path(a[1]); record=records[str(root)]
                 GAME=Path(record['data']); DOMAIN='newvegas' if record['game']=='ttw' else record['game']
                 profile_cursor={}; available=profiles(root)
+                last=record.get('last_profile')
                 if len(available)==1:
+                    settings.remember_profile(root,available[0])
                     self.profile_menu(root,available[0])
                     continue
                 while True:
-                    p=self.choose('Select profile',[(x.name,x) for x in profiles(root)],root.name,state=profile_cursor)
+                    available=settings.preferred_profiles(profiles(root),last)
+                    items=[(x.name+('  (last used)' if x.name==last else ''),x) for x in available]
+                    p=self.choose('Select profile',items,root.name,state=profile_cursor)
                     if p is None: break
+                    settings.remember_profile(root,p)
+                    last=p.name
+                    profile_cursor.update(value=p,query='',at=0,top=0)
                     self.profile_menu(root,p)
             except (Problem,OSError,ValueError,KeyError,subprocess.CalledProcessError,zipfile.BadZipFile) as e: self.message('Action failed',str(e))
 
