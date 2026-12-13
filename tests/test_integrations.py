@@ -1,6 +1,6 @@
 import tempfile, unittest, struct, os
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 from mo2_tui import settings, nexus, steam, core
 
 class IntegrationTests(unittest.TestCase):
@@ -46,3 +46,47 @@ class IntegrationTests(unittest.TestCase):
             r=Path(t); data=r/'Data'; data.mkdir(); f=data/'Fallout3.esm'; f.write_bytes(b'TES4'+struct.pack('<II',0,1)+b'\0'*12)
             with patch.object(core,'GAME',data):
                 self.assertFalse(core.issues(r,[],['Fallout3.esm']))
+
+    def test_steam_game_discovery(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t)
+            primary=root/'Steam'; secondary=root/'Other Library'; legacy=root/'Legacy'
+            for lib in (primary,secondary,legacy): (lib/'steamapps').mkdir(parents=True)
+            def install(lib,appid,name,master):
+                apps=lib/'steamapps'; data=apps/'common'/name/'Data'
+                data.mkdir(parents=True)
+                (data/master).touch()
+                (apps/f'appmanifest_{appid}.acf').write_text(
+                    f'"AppState" {{ "appid" "{appid}" "installdir" "{name}" }}')
+                return data
+            nv=install(secondary,22380,'Fallout New Vegas','FalloutNV.esm')
+            fo3=install(legacy,22370,'Fallout 3 goty','Fallout3.esm')
+            bad=install(primary,22380,'Broken Install','NotFallout.esm')
+            (primary/'steamapps/libraryfolders.vdf').write_text(
+                f'"libraryfolders" {{ // comment\n "0" {{ "path" "{primary}" }} '
+                f'"1" {{ "path" "{secondary}" "apps" {{ "22380" "1" }} }} '
+                f'"2" "{legacy}" "3" {{ "path" "{secondary}" }} }}')
+            self.assertEqual(settings.steam_game_data('newvegas',[primary]),[nv])
+            self.assertEqual(settings.steam_game_data('ttw',[primary]),[nv])
+            self.assertEqual(settings.steam_game_data('fallout3',[primary]),[fo3])
+            (bad/'FalloutNV.esm').touch()
+            self.assertEqual(settings.steam_game_data('newvegas',[primary]),[bad,nv])
+            (primary/'steamapps/libraryfolders.vdf').write_text('"broken" {')
+            self.assertEqual(settings.steam_game_data('newvegas',[primary]),[bad])
+            self.assertEqual(settings.steam_game_data('fallout3',[primary]),[])
+    def test_steam_data_path_selection(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock(); ui.ask=Mock()
+        first=Path('/steam/first/Data'); second=Path('/steam/second/Data')
+        with patch.object(settings,'steam_game_data',return_value=[first,second]):
+            ui.s.getch.side_effect=[core.curses.KEY_DOWN,10]
+            self.assertEqual(ui.game_data_menu('newvegas'),str(second))
+            ui.s.getch.side_effect=[5]
+            ui.ask.return_value='/custom/Data'
+            self.assertEqual(ui.game_data_menu('newvegas'),'/custom/Data')
+            ui.ask.assert_called_with('Custom game Data directory (contains base ESM)',str(first))
+            ui.s.getch.side_effect=[ord('e'),27]; ui.ask.return_value=None
+            self.assertIsNone(ui.game_data_menu('newvegas'))
+        with patch.object(settings,'steam_game_data',return_value=[]):
+            ui.ask.return_value='/manual/Data'
+            self.assertEqual(ui.game_data_menu('ttw'),'/manual/Data')
