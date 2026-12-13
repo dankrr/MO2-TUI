@@ -1,5 +1,5 @@
 """Official Nexus API, with private local credentials."""
-import json, urllib.request, urllib.parse, urllib.error, os, tempfile, zipfile
+import re, json, urllib.request, urllib.parse, urllib.error, os, tempfile, zipfile
 from pathlib import Path
 from . import settings
 
@@ -22,6 +22,44 @@ def set_key(value):
     user=validate(value); settings.write_private(key_path(),value.encode()); return user
 
 def files(domain, mod): return api(f'/games/{domain}/mods/{int(mod)}/files.json')['files']
+
+def parse_batch(value,domain):
+    """Return ordered, deduplicated (mod ID, optional file ID) requests."""
+    if domain not in ('newvegas','fallout3'): raise ValueError('Unsupported Nexus game')
+    result=[]
+    for token in re.split(r'[\s,;]+',value.strip()):
+        if not token: continue
+        fid=None
+        if re.fullmatch(r'[0-9]+',token):
+            mod=int(token)
+        else:
+            u=urllib.parse.urlsplit(token)
+            match=re.fullmatch(r'/([^/]+)/mods/([0-9]+)/?',u.path)
+            if u.scheme!='https' or u.netloc.casefold() not in ('nexusmods.com','www.nexusmods.com') or not match:
+                raise ValueError('Use positive mod IDs or full HTTPS Nexus mod URLs.')
+            if match[1].casefold()!=domain:
+                raise ValueError(f'Nexus URL belongs to {match[1]}, not {domain}.')
+            mod=int(match[2])
+            ids=urllib.parse.parse_qs(u.query,keep_blank_values=True).get('file_id',[])
+            if ids:
+                if len(ids)!=1 or not re.fullmatch(r'[0-9]+',ids[0]) or int(ids[0])<=0:
+                    raise ValueError('Invalid Nexus file_id.')
+                fid=int(ids[0])
+        if mod<=0: raise ValueError('Mod ID must be positive.')
+        entry=(mod,fid)
+        if entry not in result: result.append(entry)
+    return result
+
+def selectable_files(records):
+    rank={'MAIN':0,'OPTIONAL':1,'UPDATE':2,'MISCELLANEOUS':3,'OLD_VERSION':4}
+    return sorted((f for f in records if f.get('category_name') in rank),
+                  key=lambda f:(rank[f['category_name']],-int(f['file_id'])))
+
+def default_files(records):
+    """Only preselect when there is exactly one main file; never guess variants."""
+    mains=[int(f['file_id']) for f in records if f.get('category_name')=='MAIN']
+    return set(mains) if len(mains)==1 else set()
+
 def download(root,domain,mod,selected):
     fid=int(selected['file_id']); filename=selected['file_name']
     if filename in ('','.','..') or Path(filename).name!=filename or '\\' in filename or any(ord(c)<32 for c in filename): raise ValueError('Invalid archive filename')
