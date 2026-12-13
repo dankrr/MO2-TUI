@@ -20,9 +20,11 @@ From the checkout, run `python3 -m mo2_tui`. To install as a command, use `pipx 
 
 ## Mod priority and plugin load order
 
-Manage installed mods displays the saved MO2 priority order (low to high), including separators, rather than alphabetical folder order. Unlisted folders appear after the saved entries and cannot be moved until enabled in the profile. Use **M** to enter move mode, arrow keys to change position, and **M**, Space or Enter to save; Esc cancels. **D** disables the highlighted mod in this profile; **U** uninstalls it into a recoverable backup after confirmation. Space toggles, Enter opens actions.
+Open **Manage mods & plugins** from a profile. Press Tab (or Shift+Tab) to switch between the Mods and Plugins tabs without leaving the manager. Each tab retains its highlighted entry, scroll position and search filter, including when no items match. Esc returns to the profile menu.
 
-Manage plugin load order is a separate view of active ESP/ESM files. M moves the selected plugin; the base game master stays fixed and invalid master/dependency order is refused. Inactive plugin entries are preserved, and the active order is saved to both `plugins.txt` and `loadorder.txt`. Reordering creates an undo transaction, and MO2 and the game must be closed. This does not automatically sort plugins or resolve record conflicts.
+The Mods tab displays the saved MO2 priority order (low to high), including separators, rather than alphabetical folder order. Unlisted folders appear after the saved entries and cannot be moved until enabled in the profile. Use **M** to enter move mode, arrow keys to change position, and **M**, Space or Enter to save; Esc cancels. **D** disables the highlighted mod in this profile; **U** uninstalls it into a recoverable backup after confirmation. Space toggles, Enter opens actions.
+
+The Plugins tab displays active ESP/ESM files in their independent load order. M moves the selected plugin; the base game master stays fixed and invalid master/dependency order is refused. Inactive plugin entries are preserved, and the active order is saved to both `plugins.txt` and `loadorder.txt`. Reordering creates an undo transaction, and MO2 and the game must be closed. This does not automatically sort plugins or resolve record conflicts.
 
 ## Terminal colors
 
