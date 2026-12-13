@@ -244,6 +244,84 @@ def remove_mod(root,p,folder):
     b=transaction(root,ch,[(folder,None)],'remove '+folder.name)
     return f'Moved to recoverable backup: {b}'
 
+
+def priority_entries(lines):
+    """MO2 serializes the highest priority first; display lowest first."""
+    return [(row[1:],row[0]) for row in reversed(lines) if row and row[0] in '+-']
+
+def priority_rows(root,lines):
+    folders={p.name:p for p in mods(root)}
+    entries=priority_entries(lines)
+    rows=[]
+    for priority,(name,state) in enumerate(entries):
+        folder=folders.pop(name,None)
+        if name.casefold().endswith('_separator'):
+            label=f'[{priority:03d}] --- {name[:-10]} ---'
+        else:
+            label=f'[{"ON" if state=="+" else "off"}] {priority:03d}  {name}'
+            if folder is None: label+=' (missing)'
+        rows.append((label,name,folder))
+    for name,folder in folders.items():
+        rows.append((f'[off]  ---  {name} (not in profile)',name,folder))
+    return rows
+
+def reorder_mods(root,p,before,ordered):
+    old=load_profile(p)
+    current=priority_entries(old['modlist.txt'])
+    if current!=before: raise Problem('Mod priority changed; reopen move mode.')
+    names=[name for name,state in current]
+    if len(set(names))!=len(names) or len(ordered)!=len(names) or set(ordered)!=set(names):
+        raise Problem('Invalid or ambiguous mod priority list.')
+    if ordered==names: return 'No changes needed.'
+    states=dict(current); new={k:list(v) for k,v in old.items()}
+    replacement=iter([states[name]+name for name in reversed(ordered)])
+    new['modlist.txt']=[next(replacement) if row and row[0] in '+-' else row for row in old['modlist.txt']]
+    check_order(root,old,new)
+    b=transaction(root,changes_for(p,new),action='reorder mod priority')
+    return f'Saved mod priority. Backup: {b}'
+
+def active_plugin_order(profile):
+    enabled={name.casefold():name for name in active(profile['plugins.txt'])}
+    order=[enabled[slug(x)] for x in profile['loadorder.txt'] if slug(x) in enabled]
+    if len(order)!=len(enabled) or len(set(x.casefold() for x in order))!=len(order):
+        raise Problem('Active plugins and loadorder.txt disagree; repair in MO2 first.')
+    return order
+
+def reorder_plugins(root,p,before,ordered):
+    old=load_profile(p)
+    current=active_plugin_order(old)
+    if current!=before: raise Problem('Plugin load order changed; reopen move mode.')
+    if len(ordered)!=len(current) or set(ordered)!=set(current):
+        raise Problem('Invalid plugin load order.')
+    if ordered==current: return 'No changes needed.'
+    base={'falloutnv.esm','fallout3.esm'}
+    if any(x.casefold() in base and ordered.index(x)!=current.index(x) for x in current):
+        raise Problem('The base game master cannot be moved.')
+    ix=index(root,old['modlist.txt'])
+    def violations(order):
+        regular=False; result=set()
+        for name in order:
+            path=ix.get(name.casefold())
+            if path is None: raise Problem(f'Active plugin not found: {name}')
+            master,_=header(path)
+            if master and regular: result.add(name.casefold())
+            if not master: regular=True
+        # Compare dependency order using the real loadorder, not just plugins.txt.
+        result.update(issues(root,old['modlist.txt'],order))
+        return result
+    added=violations(ordered)-violations(current)
+    if added: raise Problem('Invalid plugin order (master or dependency):\n'+'\n'.join(sorted(added)[:20]))
+    new={k:list(v) for k,v in old.items()}
+    for key in ('loadorder.txt','plugins.txt'):
+        slots={x.casefold() for x in current}
+        entries={slug(x):x for x in old[key] if slug(x) in slots}
+        if len(entries)!=len(slots): raise Problem(f'Active entries disagree in {key}.')
+        replacement=iter(entries[x.casefold()] for x in ordered)
+        new[key]=[next(replacement) if slug(x) in slots else x for x in old[key]]
+    check_order(root,old,new)
+    b=transaction(root,changes_for(p,new),action='reorder plugins')
+    return f'Saved plugin load order. Backup: {b}'
+
 def clone_profile(root, profile, name):
     require_closed()
     if not name or name in ('.','..') or '/' in name or '\\' in name or any(ord(c)<32 for c in name): raise Problem('Invalid profile name')
@@ -346,7 +424,7 @@ class UI:
         role='error' if any(word in title.casefold() for word in ('failed','refused')) else 'accent'
         self.line(1,1,title,self.style(role,curses.A_BOLD))
         self.line(2,1,sub,self.style('detail'))
-    def choose(self,title,items,sub='',search=True,state=None,multi=False,space_action=False):
+    def choose(self,title,items,sub='',search=True,state=None,multi=False,space_action=False,shortcuts=None):
         # Caller-owned state keeps the highlighted item and filter across actions.
         state={} if state is None else state
         query=state.get('query','') if search else ''
@@ -380,6 +458,7 @@ class UI:
             if editing:
                 hint='Type to filter | Enter: done | Esc: cancel typing | Ctrl+U: clear'
             elif multi: hint='Space: toggle | Enter: apply | Esc: cancel'
+            elif shortcuts: hint='M: move | D: disable | U: uninstall | Space: toggle | Enter: actions' if space_action else 'M: move plugin | Esc/Left: back'
             elif space_action: hint='Space: enable/disable | Enter: actions | Esc/Left: back'
             else: hint='Space/Enter/Right: open | Esc/Left: back'
             self.line(h-3,1,hint,self.style('accent'))
@@ -405,6 +484,10 @@ class UI:
             elif key==curses.KEY_END: at=len(visible)-1
             elif key==ord('/') and search: editing=True
             elif key==21 and search: query=''; at=top=0
+            elif shortcuts and key in shortcuts and visible:
+                value=visible[at][1]
+                state.update(query=query,at=at,top=top,value=value)
+                return (shortcuts[key],value)
             elif key in (10,13,curses.KEY_ENTER,32,curses.KEY_RIGHT):
                 if multi and key in (10,13,curses.KEY_ENTER):
                     state.update(query=query,at=at,top=top)
@@ -604,18 +687,79 @@ class UI:
                 clean=lambda x:str(x).replace('\n',' ').replace('\r',' ')
                 (stage/'meta.ini').write_text('[General]\n'+'\n'.join(f'{k}={clean(v)}' for k,v in {'gameName':DOMAIN,'modid':g.get('modid','0'),'version':g.get('version',''),'installationFile':archive.name,'repository':'Nexus'}.items())+'\n')
             return apply_mod(root,p,dest,True,chosen,stage)
-    def manage(self,root,p):
+    def move_order(self,title,names,target,labels=None):
+        """Preview moving one selected entry; save once or cancel without writes."""
+        order=list(names)
+        if target not in order: raise Problem('Entry is not in the saved order.')
+        at=order.index(target); top=0
+        while True:
+            h,w=self.s.getmaxyx(); rows=max(1,h-6)
+            top=max(0,min(top,at,max(0,len(order)-rows)))
+            if at>=top+rows: top=at-rows+1
+            self.frame(title,'Move mode | changes are not saved until confirmed')
+            for i,name in enumerate(order[top:top+rows],top):
+                label=labels.get(name,name) if labels else name
+                self.line(3+i-top,2,f'{"›" if i==at else " "} {i:03d}  {label}',
+                          self.style('accent',curses.A_REVERSE|curses.A_BOLD) if i==at else 0)
+            self.line(h-3,1,'↑↓: move selected | PgUp/PgDn: move by page',self.style('accent'))
+            self.line(h-2,1,'M/Space/Enter: save | Esc/Left: cancel',curses.A_DIM)
+            self.s.refresh(); key=self.s.getch()
+            if key in (27,curses.KEY_LEFT): return None
+            if key in (ord('m'),ord('M'),32,10,13,curses.KEY_ENTER): return order
+            delta={curses.KEY_UP:-1,curses.KEY_DOWN:1,ord('k'):-1,ord('j'):1,
+                   curses.KEY_PPAGE:-rows,curses.KEY_NPAGE:rows}.get(key)
+            if delta is not None:
+                dest=max(0,min(len(order)-1,at+delta))
+                order.insert(dest,order.pop(at)); at=dest
+    def plugin_menu(self,root,p):
         cursor={}
         while True:
-            ml=mod_states(read(p/'modlist.txt'))
-            folder=self.choose('Installed mods',[(f'[{"ON" if ml.get(m.name)=="+" else "off"}] {m.name}',m) for m in mods(root)],f'{root.name} | {p.name}',state=cursor,space_action=True)
-            if folder is None: return
-            direct=isinstance(folder,tuple) and folder[0]=='@space'
-            if direct: folder=folder[1]
-            enabled=ml.get(folder.name)=='+'
-            action='toggle' if direct else self.choose(folder.name,[('Inspect files and masters','info'),('Disable in this profile' if enabled else 'Enable in this profile','toggle'),('Enable selected plugins','enable'),('Remove mod from instance (recoverable)','remove')],search=False)
-            if action is None: continue
+            order=active_plugin_order(load_profile(p))
+            chosen=self.choose('Active plugin load order',[(f'{i:02X}  {name}',name) for i,name in enumerate(order)],
+                               f'{root.name} | {p.name}',state=cursor,shortcuts={ord('m'):'@move',ord('M'):'@move'})
+            if chosen is None: return
             try:
+                if isinstance(chosen,tuple):
+                    name=chosen[1]
+                    if name.casefold() in ('falloutnv.esm','fallout3.esm'): raise Problem('The base game master cannot be moved.')
+                    moved=self.move_order('Move plugin',order,name)
+                    if moved is not None and moved!=order:
+                        self.message('Plugin load order',reorder_plugins(root,p,order,moved))
+                else:
+                    ix=index(root,read(p/'modlist.txt'))
+                    path=ix.get(chosen.casefold())
+                    if path is None: raise Problem('Active plugin file not found.')
+                    master,deps=header(path)
+                    self.message(chosen,('Master' if master else 'Plugin')+'\nMasters: '+(', '.join(deps) or '(none)'))
+            except (Problem,OSError,ValueError) as e: self.message('Action refused / failed',str(e))
+    def manage(self,root,p):
+        cursor={}
+        shortcuts={ord('m'):'@move',ord('M'):'@move',ord('d'):'@disable',ord('D'):'@disable',
+                   ord('u'):'@remove',ord('U'):'@remove'}
+        while True:
+            raw=read(p/'modlist.txt'); ml=mod_states(raw)
+            rows=priority_rows(root,raw)
+            chosen=self.choose('Installed mods — priority order',[(label,name) for label,name,_ in rows],
+                               f'{root.name} | {p.name} | lowest → highest priority',state=cursor,space_action=True,shortcuts=shortcuts)
+            if chosen is None: return
+            direct,name=chosen if isinstance(chosen,tuple) else (None,chosen)
+            folder=next((f for _,n,f in rows if n==name),None)
+            try:
+                if name.casefold().endswith('_separator') or folder is None:
+                    raise Problem('Separator or missing mod: this entry is read-only.')
+                if direct=='@move':
+                    before=priority_entries(raw); names=[n for n,_ in before]
+                    labels={n:f'[{"ON" if s=="+" else "off"}] {n}' for n,s in before}
+                    moved=self.move_order('Move mod priority',names,name,labels)
+                    if moved is not None and moved!=names:
+                        self.message('Mod priority',reorder_mods(root,p,before,moved))
+                    continue
+                enabled=ml.get(name)=='+'
+                if direct=='@disable' and not enabled: continue
+                action={'@space':'toggle','@disable':'toggle','@remove':'remove'}.get(direct)
+                if action is None:
+                    action=self.choose(folder.name,[('Inspect files and masters','info'),('Disable in this profile' if enabled else 'Enable in this profile','toggle'),('Enable selected plugins','enable'),('Remove mod from instance (recoverable)','remove')],search=False)
+                if action is None: continue
                 if action=='info':
                     out=[]
                     for f in plugins(folder).values():
@@ -623,10 +767,10 @@ class UI:
                         except Problem as e: out.append(str(e))
                     self.message(folder.name,'\n'.join(out) or 'No ESM/ESP plugins in root; likely asset or script-only mod.')
                 elif action in ('toggle','enable'):
-                    turn_on=not enabled or action=='enable'; chosen=self.select_plugins(folder) if turn_on else []
-                    if chosen is not None and self.confirm('Change active profile?',f'{"Enable" if turn_on else "Disable"} {folder.name}\n{p.name}\nPlugin selection: '+(', '.join(chosen) or '(none)')):
-                        self.message('Profile change',apply_mod(root,p,folder,turn_on,chosen))
-                elif action=='remove' and self.confirm('Remove mod?',f'{folder.name}\nThis removes its profile entries and moves the entire folder into a recoverable backup. Refuses if another profile has it enabled.'):
+                    turn_on=not enabled or action=='enable'; selected=self.select_plugins(folder) if turn_on else []
+                    if selected is not None and self.confirm('Change active profile?',f'{"Enable" if turn_on else "Disable"} {folder.name}\n{p.name}\nPlugin selection: '+(', '.join(selected) or '(none)')):
+                        self.message('Profile change',apply_mod(root,p,folder,turn_on,selected))
+                elif action=='remove' and self.confirm('Uninstall mod?',f'{folder.name}\nRemoves profile entries and moves the folder into a recoverable backup. Refuses if another profile enables it.'):
                     self.message('Removal',remove_mod(root,p,folder))
             except (Problem,OSError,ValueError,subprocess.CalledProcessError,zipfile.BadZipFile) as e: self.message('Action refused / failed',str(e))
     def profile_menu(self,root,p):
@@ -634,13 +778,13 @@ class UI:
         while True:
             state=mod_states(read(p/'modlist.txt')); count=sum(x=='+' for x in state.values())
             action=self.choose(f'{root.name} / {p.name}',[
-                (f'Manage installed mods ({count} enabled)','manage'),('Batch Nexus download / install','download'),('Install downloaded archive','install'),('View active plugin load order','plugins'),('Audit active plugin dependencies','audit'),('Duplicate profile (configuration only)','clone'),('Undo last TUI transaction in this instance','undo')],f'{len(active(read(p/"plugins.txt")))} active plugins',search=False,state=cursor)
+                (f'Manage installed mods ({count} enabled)','manage'),('Batch Nexus download / install','download'),('Install downloaded archive','install'),('Manage plugin load order','plugins'),('Audit active plugin dependencies','audit'),('Duplicate profile (configuration only)','clone'),('Undo last TUI transaction in this instance','undo')],f'{len(active(read(p/"plugins.txt")))} active plugins',search=False,state=cursor)
             if action is None: return
             try:
                 if action=='manage': self.manage(root,p)
                 elif action=='download': self.download(root,p)
                 elif action=='install': self.install(root,p)
-                elif action=='plugins': self.message('Active plugins','\n'.join(f'{i:02X}  {v}' for i,v in enumerate(active(read(p/'plugins.txt')))))
+                elif action=='plugins': self.plugin_menu(root,p)
                 elif action=='audit':
                     old=load_profile(p); found=sorted(issues(root,old['modlist.txt'],old['plugins.txt']))
                     self.message('Master dependency audit','\n'.join(found) if found else 'No missing active masters, missing plugin files or master-order problems detected.\nThis is not a record-level conflict check.')
