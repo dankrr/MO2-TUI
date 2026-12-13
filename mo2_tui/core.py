@@ -336,7 +336,7 @@ class UI:
                 q=self.ask('Filter',query)
                 if q is not None: query=q; at=top=0
     def ask(self,label,default=''):
-        self.frame(label,'Enter to accept, Esc to cancel.'); value=default
+        self.frame(label,'Enter: accept | Ctrl+U: clear | Esc: cancel'); value=default
         curses.curs_set(1)
         try:
             while True:
@@ -346,6 +346,7 @@ class UI:
                 if key=='\x1b': return None
                 if key in ('\n','\r') or key==curses.KEY_ENTER: return value.strip()
                 if key in ('\b','\x7f',curses.KEY_BACKSPACE): value=value[:-1]
+                elif key=='\x15': value=''
                 elif isinstance(key,str) and key.isprintable(): value+=key
         finally: curses.curs_set(0)
     def message(self,title,message):
@@ -484,6 +485,29 @@ class UI:
                 elif self.confirm('Remove stored credential?','Removes the MO2 TUI key only. Any legacy downloader key is separate.'):
                     nexus.key_path().unlink(missing_ok=True)
             except (ValueError,OSError) as e: self.message('Settings',str(e))
+    def game_data_menu(self,game):
+        import textwrap
+        candidates=settings.steam_game_data(game)
+        if not candidates:
+            return self.ask('No Steam install detected; enter game Data directory')
+        at=0
+        while True:
+            h,w=self.s.getmaxyx()
+            self.frame('Steam game installation detected',settings.GAMES[game][0])
+            self.line(3,1,f'Installation {at+1} of {len(candidates)}')
+            path=str(candidates[at])
+            for i,row in enumerate(textwrap.wrap(path,width=max(1,w-4),break_on_hyphens=False)):
+                self.line(5+i,2,row)
+            self.line(h-3,1,'Enter: accept | Ctrl+E / E: custom path',curses.A_DIM)
+            self.line(h-2,1,'Up/Down: switch installation | Esc: cancel',curses.A_DIM)
+            self.s.refresh(); key=self.s.getch()
+            if key==27: return None
+            if key in (10,13,curses.KEY_ENTER): return path
+            if key in (curses.KEY_UP,ord('k')): at=(at-1)%len(candidates)
+            elif key in (curses.KEY_DOWN,ord('j')): at=(at+1)%len(candidates)
+            elif key in (5,ord('e'),ord('E')):
+                custom=self.ask('Custom game Data directory (contains base ESM)',path)
+                if custom: return custom
     def register_menu(self,discover=False):
         base=self.ask('MO2 data directory or parent directory' if discover else 'Existing MO2 data directory')
         if not base: return
@@ -491,7 +515,7 @@ class UI:
         if root is None: return
         game=self.choose('Game',[(v[0],k) for k,v in settings.GAMES.items()],search=False)
         if game is None: return
-        data=self.ask('Actual game Data directory (contains base ESM)')
+        data=self.game_data_menu(game)
         if data: self.message('Registered',str(settings.register(root,game,data)))
     def steam_menu(self):
         accounts=[]
