@@ -24,8 +24,27 @@ def register(root, game, data):
     if not all((root/n).is_dir() for n in ('mods','profiles')): raise ValueError('Select an existing MO2 data directory containing mods and profiles.')
     if not any(p.is_dir() and all((p/n).is_file() for n in ('modlist.txt','plugins.txt','loadorder.txt')) for p in (root/'profiles').iterdir()): raise ValueError('No usable MO2 profile found.')
     if not (data/GAMES[game][2]).is_file(): raise ValueError('Game Data directory does not contain expected base master.')
-    records=load(); records[str(root)]={'game':game,'data':str(data)}
+    records=load(); previous=records.get(str(root),{})
+    records[str(root)]={'game':game,'data':str(data)}
+    if previous.get('game')==game and isinstance(previous.get('last_profile'),str):
+        records[str(root)]['last_profile']=previous['last_profile']
     write_private(CONFIG/'instances.json',json.dumps(records,indent=2).encode()); return root
+
+def remember_profile(root, profile):
+    """Remember a profile name in the local registry only, not in MO2 itself."""
+    root=Path(root).expanduser().resolve()
+    profile=Path(profile)
+    if profile.parent.resolve()!=(root/'profiles').resolve() or not all((profile/n).is_file() for n in ('modlist.txt','plugins.txt','loadorder.txt')):
+        return
+    records=load()
+    record=records.get(str(root))
+    if record is None or record.get('last_profile')==profile.name: return
+    record['last_profile']=profile.name
+    write_private(CONFIG/'instances.json',json.dumps(records,indent=2).encode())
+
+def preferred_profiles(available, last_profile=None):
+    """Return last-used valid profile first, leaving the other entries in order."""
+    return sorted(available,key=lambda p:p.name!=last_profile)
 
 def unregister(root):
     records=load(); records.pop(str(root),None); write_private(CONFIG/'instances.json',json.dumps(records,indent=2).encode())
