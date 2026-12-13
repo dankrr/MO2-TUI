@@ -173,3 +173,34 @@ class IntegrationTests(unittest.TestCase):
             ui.run()
         ui.profile_menu.assert_called_once_with(root,profile)
         self.assertEqual(ui.choose.call_count,2)
+
+    def test_terminal_color_roles(self):
+        ui=object.__new__(core.UI)
+        self.assertEqual(ui.item_role('[ON] Test mod'),'success')
+        self.assertEqual(ui.item_role('[off] Test mod'),'muted')
+        self.assertEqual(ui.item_role('[x] MAIN | File'),'success')
+        self.assertEqual(ui.item_role('Remove mod from instance'),'warning')
+        self.assertEqual(ui.result_role('Mod 42: download failed (HTTP 401)'),'error')
+        self.assertEqual(ui.result_role('Example.zip: installed and enabled'),'success')
+        self.assertEqual(ui.result_role('Example.zip: installation skipped'),'warning')
+        ui.palette={'success':256}
+        self.assertEqual(ui.style('success',core.curses.A_BOLD),256|core.curses.A_BOLD)
+        self.assertEqual(ui.style('error',core.curses.A_REVERSE),core.curses.A_REVERSE)
+    def test_terminal_palette_fallback(self):
+        with patch.dict(os.environ,{'NO_COLOR':'1'}), patch.object(core.curses,'has_colors') as has_colors:
+            self.assertEqual(core.UI.init_palette(),{})
+            has_colors.assert_not_called()
+        with patch.dict(os.environ,{},clear=True), patch.object(core.curses,'has_colors',return_value=False):
+            self.assertEqual(core.UI.init_palette(),{})
+        with patch.dict(os.environ,{},clear=True), patch.object(core.curses,'has_colors',return_value=True), \
+             patch.object(core.curses,'start_color'), patch.object(core.curses,'use_default_colors',side_effect=core.curses.error):
+            self.assertEqual(core.UI.init_palette(),{})
+        with patch.dict(os.environ,{},clear=True), patch.object(core.curses,'has_colors',return_value=True), \
+             patch.object(core.curses,'start_color'), patch.object(core.curses,'use_default_colors'), \
+             patch.object(core.curses,'COLORS',8,create=True), patch.object(core.curses,'COLOR_PAIRS',8,create=True), \
+             patch.object(core.curses,'init_pair') as init, patch.object(core.curses,'color_pair',side_effect=lambda n:n*256):
+            palette=core.UI.init_palette()
+            self.assertEqual(palette['accent'],256)
+            self.assertEqual(palette['success'],512)
+            self.assertEqual(palette['error'],1024)
+            init.assert_any_call(2,core.curses.COLOR_GREEN,-1)
