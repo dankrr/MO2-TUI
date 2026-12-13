@@ -297,6 +297,7 @@ def extract(archive,stage):
 class UI:
     def __init__(self,s):
         self.s=s; s.keypad(True); curses.curs_set(0)
+        if hasattr(curses,'set_escdelay'): curses.set_escdelay(35)
         try:
             curses.start_color(); curses.use_default_colors()
             curses.init_pair(1,curses.COLOR_CYAN,-1)
@@ -310,44 +311,91 @@ class UI:
             except curses.error: pass
     def frame(self,title,sub=''):
         self.s.erase(); self.line(0,1,' MO2 TUI | Fallout 3 / New Vegas / TTW ',curses.A_BOLD|curses.color_pair(1)); self.line(1,1,title,curses.A_BOLD); self.line(2,1,sub)
-    def choose(self,title,items,sub='',search=True):
-        # Items are (label, value) pairs.
-        query=''; at=0; top=0
+    def choose(self,title,items,sub='',search=True,state=None,multi=False,space_action=False):
+        # Caller-owned state keeps the highlighted item and filter across actions.
+        state={} if state is None else state
+        query=state.get('query','') if search else ''
+        at=state.get('at',0); top=state.get('top',0); editing=False
+        visible=[(label,value) for label,value in items if query.casefold() in label.casefold()]
+        if 'value' in state:
+            at=next((i for i,(_,v) in enumerate(visible) if v==state['value']),at)
         while True:
             visible=[(label,value) for label,value in items if query.casefold() in label.casefold()]
-            h,w=self.s.getmaxyx(); rows=max(1,h-6)
-            at=max(0,min(at,len(visible)-1)); top=max(0,min(top,at))
+            h,w=self.s.getmaxyx(); rows=max(1,h-7)
+            at=max(0,min(at,len(visible)-1))
+            top=max(0,min(top,at,max(0,len(visible)-rows)))
             if at>=top+rows: top=at-rows+1
             self.frame(title,sub)
-            self.line(3,1,f' {len(visible)}/{len(items)} items'+(f' | Filter: {query}' if query else ''))
+            if search:
+                self.line(3,1,f'Filter: {query}'+('▏' if editing else '')+f'  ({len(visible)}/{len(items)})',
+                          curses.A_BOLD if editing else curses.A_DIM)
+            else: self.line(3,1,f'{len(visible)} items',curses.A_DIM)
+            if not visible: self.line(4,2,'No matching items' if query else 'Nothing here yet.')
             for i,(label,value) in enumerate(visible[top:top+rows],top):
-                self.line(4+i-top,2,('> ' if i==at else '  ')+label,curses.A_REVERSE if i==at else 0)
-            self.line(h-2,1,'Up/Down  Enter: select  /: filter  Esc: back' if search else 'Up/Down  Enter: select  Esc: back',curses.A_DIM)
-            self.s.refresh(); key=self.s.getch()
-            if key in (27,): return None
+                self.line(4+i-top,2,('› ' if i==at else '  ')+label,curses.A_REVERSE if i==at else 0)
+            if editing:
+                hint='Type to filter | Enter: done | Esc: cancel typing | Ctrl+U: clear'
+            elif multi: hint='Space: toggle | Enter: apply | Esc: cancel'
+            elif space_action: hint='Space: enable/disable | Enter: actions | Esc/Left: back'
+            else: hint='Space/Enter/Right: open | Esc/Left: back'
+            self.line(h-3,1,hint,curses.A_DIM)
+            self.line(h-2,1,'↑↓: move | PgUp/PgDn: scroll'+(' | /: search | Ctrl+U: clear' if search else ''),curses.A_DIM)
+            self.s.refresh(); raw=self.s.get_wch()
+            key=ord(raw) if isinstance(raw,str) else raw
+            if editing:
+                if key in (27,10,13,curses.KEY_ENTER): editing=False
+                elif key in (8,127,curses.KEY_BACKSPACE): query=query[:-1]; at=top=0
+                elif key==21: query=''; at=top=0
+                elif key in (curses.KEY_UP,curses.KEY_DOWN,curses.KEY_PPAGE,curses.KEY_NPAGE):
+                    editing=False
+                    at+= {curses.KEY_UP:-1,curses.KEY_DOWN:1,curses.KEY_PPAGE:-rows,curses.KEY_NPAGE:rows}[key]
+                elif isinstance(raw,str) and raw.isprintable(): query+=raw; at=top=0
+                continue
+            if key in (27,curses.KEY_LEFT):
+                return None
             if key in (curses.KEY_UP,ord('k')): at-=1
             elif key in (curses.KEY_DOWN,ord('j')): at+=1
             elif key==curses.KEY_PPAGE: at-=rows
             elif key==curses.KEY_NPAGE: at+=rows
             elif key==curses.KEY_HOME: at=0
             elif key==curses.KEY_END: at=len(visible)-1
-            elif key in (10,13,curses.KEY_ENTER) and visible: return visible[at][1]
-            elif key==ord('/') and search:
-                q=self.ask('Filter',query)
-                if q is not None: query=q; at=top=0
+            elif key==ord('/') and search: editing=True
+            elif key==21 and search: query=''; at=top=0
+            elif key in (10,13,curses.KEY_ENTER,32,curses.KEY_RIGHT):
+                if multi and key in (10,13,curses.KEY_ENTER):
+                    state.update(query=query,at=at,top=top)
+                    return '@apply'
+                if multi and key==curses.KEY_RIGHT: continue
+                if not visible: continue
+                value=visible[at][1]
+                state.update(query=query,at=at,top=top,value=value)
+                if space_action and key==32: return ('@space',value)
+                return value
     def ask(self,label,default=''):
-        self.frame(label,'Enter: accept | Ctrl+U: clear | Esc: cancel'); value=default
+        value=default; pos=len(value); offset=0
         curses.curs_set(1)
         try:
             while True:
-                self.line(4,1,' '*(max(1,self.s.getmaxyx()[1]-3)))
-                self.line(4,1,'> '+value[-max(1,self.s.getmaxyx()[1]-5):]); self.s.refresh()
-                key=self.s.get_wch()
+                h,w=self.s.getmaxyx(); width=max(1,w-5)
+                offset=max(0,min(offset,pos))
+                if pos>=offset+width: offset=pos-width+1
+                self.frame(label,'Enter: accept | Ctrl+U: clear | Esc: cancel')
+                self.line(4,1,'> '+value[offset:offset+width])
+                try: self.s.move(4,3+pos-offset)
+                except curses.error: pass
+                self.s.refresh(); key=self.s.get_wch()
                 if key=='\x1b': return None
                 if key in ('\n','\r') or key==curses.KEY_ENTER: return value.strip()
-                if key in ('\b','\x7f',curses.KEY_BACKSPACE): value=value[:-1]
-                elif key=='\x15': value=''
-                elif isinstance(key,str) and key.isprintable(): value+=key
+                if key in ('\b','\x7f',curses.KEY_BACKSPACE):
+                    if pos: value=value[:pos-1]+value[pos:]; pos-=1
+                elif key==curses.KEY_DC: value=value[:pos]+value[pos+1:]
+                elif key==curses.KEY_LEFT: pos=max(0,pos-1)
+                elif key==curses.KEY_RIGHT: pos=min(len(value),pos+1)
+                elif key in (curses.KEY_HOME,'\x01'): pos=0
+                elif key in (curses.KEY_END,'\x05'): pos=len(value)
+                elif key=='\x15': value=''; pos=offset=0
+                elif isinstance(key,str) and key.isprintable():
+                    value=value[:pos]+key+value[pos:]; pos+=1
         finally: curses.curs_set(0)
     def message(self,title,message):
         import textwrap
@@ -358,24 +406,44 @@ class UI:
             top=max(0,min(top,max(0,len(lines)-rows)))
             self.frame(title)
             for i,line in enumerate(lines[top:top+rows]): self.line(i+3,2,line)
-            self.line(h-1,1,'Up/Down to scroll | Enter/Esc to return',curses.A_DIM); self.s.refresh()
+            self.line(h-1,1,'↑↓: scroll | Space/Enter/Esc: return',curses.A_DIM); self.s.refresh()
             key=self.s.getch()
-            if key in (10,13,27,curses.KEY_ENTER): return
+            if key in (10,13,27,32,curses.KEY_ENTER,curses.KEY_LEFT): return
             if key==curses.KEY_UP: top-=1
             elif key==curses.KEY_DOWN: top+=1
             elif key==curses.KEY_PPAGE: top-=rows
             elif key==curses.KEY_NPAGE: top+=rows
     def confirm(self,title,body):
-        self.message(title,body)
-        return self.choose(title,[('No — cancel',False),('Yes — apply',True)],search=False) is True
+        import textwrap
+        top=0; yes=False
+        while True:
+            h,w=self.s.getmaxyx(); rows=max(1,h-7)
+            lines=[s for line in str(body).splitlines() for s in (textwrap.wrap(line,width=max(12,w-4),replace_whitespace=False) or [''])]
+            top=max(0,min(top,max(0,len(lines)-rows)))
+            self.frame(title)
+            for i,line in enumerate(lines[top:top+rows]): self.line(i+3,2,line)
+            self.line(h-4,2,'[ Cancel ]',0 if yes else curses.A_REVERSE)
+            self.line(h-4,17,'[ Apply ]',curses.A_REVERSE if yes else 0)
+            self.line(h-2,1,'←→: choose | Space/Enter: accept | Y/N | Esc: cancel',curses.A_DIM)
+            self.line(h-1,1,'↑↓ / PgUp/PgDn: scroll details',curses.A_DIM)
+            self.s.refresh(); key=self.s.getch()
+            if key in (27,ord('n'),ord('N')): return False
+            if key in (ord('y'),ord('Y')): return True
+            if key in (10,13,32,curses.KEY_ENTER): return yes
+            if key==curses.KEY_LEFT: yes=False
+            elif key==curses.KEY_RIGHT: yes=True
+            elif key==9: yes=not yes
+            elif key==curses.KEY_UP: top-=1
+            elif key==curses.KEY_DOWN: top+=1
+            elif key==curses.KEY_PPAGE: top-=rows
+            elif key==curses.KEY_NPAGE: top+=rows
     def select_plugins(self,folder):
-        files=list(plugins(folder).values()); selected=set()
+        files=list(plugins(folder).values()); selected=set(); cursor={}
         if not files: return []
         if len(files)==1: return [files[0].name]
         while True:
             choices=[(f'[{"x" if p.name in selected else " "}] {p.name}',p.name) for p in files]
-            choices.insert(0,('Apply selected plugins','@apply'))
-            choice=self.choose('Choose plugins to activate',choices,'Toggle each plugin with Enter. Review optional variants.')
+            choice=self.choose('Choose plugins to activate',choices,f'{len(selected)} selected | Review optional variants.',state=cursor,multi=True)
             if choice is None: return None
             if choice=='@apply': return sorted(selected)
             if choice in selected: selected.remove(choice)
@@ -407,14 +475,13 @@ class UI:
             chosen=[f for f in records if int(f['file_id'])==exact]
             if len(chosen)!=1: raise Problem(f'Mod {mod}: requested file ID not available.')
             return chosen
-        selected=nexus.default_files(records)
+        selected=nexus.default_files(records); cursor={}
         while True:
-            items=[('Confirm selected files ('+str(len(selected))+')','@apply'),
-                   ('Skip this mod','@skip')]
+            items=[]
             for f in records:
                 fid=int(f['file_id'])
                 items.append((f"[{'x' if fid in selected else ' '}] {f.get('category_name')} | {f.get('name')} v{f.get('version')} | {fid}",fid))
-            choice=self.choose(f'Nexus mod {mod}: select files',items,'Enter toggles a file. Optional patches are not preselected.')
+            choice=self.choose(f'Nexus mod {mod}: select files',items,f'{len(selected)} selected | Esc skips this mod',state=cursor,multi=True)
             if choice in (None,'@skip'): return []
             if choice=='@apply':
                 return [f for f in records if int(f['file_id']) in selected]
@@ -442,8 +509,8 @@ class UI:
                     pair=(mod,int(f['file_id']))
                     if pair not in seen:
                         seen.add(pair); queue.append((mod,f))
-            except (Problem,ValueError,OSError,KeyError):
-                results.append(f'Mod {mod}: file lookup or selection failed')
+            except (Problem,ValueError,OSError,KeyError) as e:
+                results.append(f'Mod {mod}: file lookup or selection failed ({e})')
         if not queue:
             self.message('Batch summary','\n'.join(results) or 'No files selected.')
             return
@@ -456,8 +523,8 @@ class UI:
                 result=nexus.download(root,DOMAIN,mod,f)
                 results.append(result)
                 downloaded.append((mod,f,root/'downloads'/f['file_name']))
-            except (Problem,ValueError,OSError,KeyError):
-                results.append(f"Mod {mod} / file {f['file_id']}: download failed")
+            except (Problem,ValueError,OSError,KeyError) as e:
+                results.append(f"Mod {mod} / file {f['file_id']}: download failed ({e})")
         if mode=='install':
             for mod,f,archive in downloaded:
                 try:
@@ -494,12 +561,15 @@ class UI:
                 (stage/'meta.ini').write_text('[General]\n'+'\n'.join(f'{k}={clean(v)}' for k,v in {'gameName':DOMAIN,'modid':g.get('modid','0'),'version':g.get('version',''),'installationFile':archive.name,'repository':'Nexus'}.items())+'\n')
             return apply_mod(root,p,dest,True,chosen,stage)
     def manage(self,root,p):
+        cursor={}
         while True:
             ml=mod_states(read(p/'modlist.txt'))
-            folder=self.choose('Installed mods',[(f'[{"ON" if ml.get(m.name)=="+" else "off"}] {m.name}',m) for m in mods(root)],f'{root.name} | {p.name}')
+            folder=self.choose('Installed mods',[(f'[{"ON" if ml.get(m.name)=="+" else "off"}] {m.name}',m) for m in mods(root)],f'{root.name} | {p.name}',state=cursor,space_action=True)
             if folder is None: return
+            direct=isinstance(folder,tuple) and folder[0]=='@space'
+            if direct: folder=folder[1]
             enabled=ml.get(folder.name)=='+'
-            action=self.choose(folder.name,[('Inspect files and masters','info'),('Disable in this profile' if enabled else 'Enable in this profile','toggle'),('Enable selected plugins','enable'),('Remove mod from instance (recoverable)','remove')],search=False)
+            action='toggle' if direct else self.choose(folder.name,[('Inspect files and masters','info'),('Disable in this profile' if enabled else 'Enable in this profile','toggle'),('Enable selected plugins','enable'),('Remove mod from instance (recoverable)','remove')],search=False)
             if action is None: continue
             try:
                 if action=='info':
@@ -516,10 +586,11 @@ class UI:
                     self.message('Removal',remove_mod(root,p,folder))
             except (Problem,OSError,ValueError,subprocess.CalledProcessError,zipfile.BadZipFile) as e: self.message('Action refused / failed',str(e))
     def profile_menu(self,root,p):
+        cursor={}
         while True:
             state=mod_states(read(p/'modlist.txt')); count=sum(x=='+' for x in state.values())
             action=self.choose(f'{root.name} / {p.name}',[
-                (f'Manage installed mods ({count} enabled)','manage'),('Batch Nexus download / install','download'),('Install downloaded archive','install'),('View active plugin load order','plugins'),('Audit active plugin dependencies','audit'),('Duplicate profile (configuration only)','clone'),('Undo last TUI transaction in this instance','undo')],f'{len(active(read(p/"plugins.txt")))} active plugins',search=False)
+                (f'Manage installed mods ({count} enabled)','manage'),('Batch Nexus download / install','download'),('Install downloaded archive','install'),('View active plugin load order','plugins'),('Audit active plugin dependencies','audit'),('Duplicate profile (configuration only)','clone'),('Undo last TUI transaction in this instance','undo')],f'{len(active(read(p/"plugins.txt")))} active plugins',search=False,state=cursor)
             if action is None: return
             try:
                 if action=='manage': self.manage(root,p)
@@ -573,11 +644,11 @@ class UI:
             path=str(candidates[at])
             for i,row in enumerate(textwrap.wrap(path,width=max(1,w-4),break_on_hyphens=False)):
                 self.line(5+i,2,row)
-            self.line(h-3,1,'Enter: accept | Ctrl+E / E: custom path',curses.A_DIM)
+            self.line(h-3,1,'Space/Enter: accept | Ctrl+E / E: custom path',curses.A_DIM)
             self.line(h-2,1,'Up/Down: switch installation | Esc: cancel',curses.A_DIM)
             self.s.refresh(); key=self.s.getch()
             if key==27: return None
-            if key in (10,13,curses.KEY_ENTER): return path
+            if key in (10,13,32,curses.KEY_ENTER,curses.KEY_RIGHT): return path
             if key in (curses.KEY_UP,ord('k')): at=(at-1)%len(candidates)
             elif key in (curses.KEY_DOWN,ord('j')): at=(at+1)%len(candidates)
             elif key in (5,ord('e'),ord('E')):
