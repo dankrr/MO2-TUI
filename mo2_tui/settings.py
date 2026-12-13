@@ -1,5 +1,5 @@
 """Local instance registry; no machine-specific defaults."""
-import json, os, tempfile
+import json, os, tempfile, re
 from pathlib import Path
 
 HOME = Path.home()
@@ -36,5 +36,91 @@ def discover(base):
     return sorted(p for p in candidates if (p/'mods').is_dir() and (p/'profiles').is_dir())
 
 def steam_roots():
-    candidates=[HOME/'.local/share/Steam', HOME/'.steam/steam', HOME/'.var/app/com.valvesoftware.Steam/.local/share/Steam']
-    return sorted(set(p.resolve() for p in candidates if (p/'userdata').is_dir()))
+    xdg=Path(os.environ.get('XDG_DATA_HOME', HOME/'.local/share'))
+    candidates=[HOME/'.local/share/Steam', xdg/'Steam', HOME/'.steam/steam',
+                HOME/'.steam/root', HOME/'.var/app/com.valvesoftware.Steam/.local/share/Steam']
+    roots=[]
+    for p in candidates:
+        try:
+            if (p/'steamapps').is_dir() or (p/'userdata').is_dir():
+                root=p.resolve()
+                if root not in roots: roots.append(root)
+        except (OSError,RuntimeError):
+            continue
+    return roots
+
+def read_text_vdf(path):
+    """Parse the text KeyValues subset used by Steam's library/app manifests."""
+    source=Path(path).read_text(encoding='utf-8-sig')
+    token=re.compile(r'\s+|//[^\n]*|"(?:\\.|[^"\\])*"|[{}]|[^\s{}"]+')
+    tokens=[]; offset=0
+    while offset<len(source):
+        m=token.match(source,offset)
+        if not m: raise ValueError('Invalid Steam KeyValues syntax')
+        value=m.group(); offset=m.end()
+        if not value.isspace() and not value.startswith('//'): tokens.append(value)
+    def decode(value):
+        if value.startswith('"'):
+            return re.sub(r'\\(["\\])',r'\1',value[1:-1])
+        return value
+    def obj(i,nested=False,depth=0):
+        if depth>32: raise ValueError('Steam KeyValues nesting limit')
+        out={}
+        while i<len(tokens):
+            k=tokens[i]; i+=1
+            if k=='}':
+                if nested: return out,i
+                raise ValueError('Unexpected closing brace')
+            if k=='{' or i>=len(tokens): raise ValueError('Missing KeyValues field')
+            v=tokens[i]; i+=1
+            if v=='{': v,i=obj(i,True,depth+1)
+            elif v=='}': raise ValueError('Missing KeyValues value')
+            else: v=decode(v)
+            out[decode(k).casefold()]=v
+        if nested: raise ValueError('Unclosed KeyValues object')
+        return out,i
+    return obj(0)[0]
+
+def steam_libraries(roots=None):
+    """Return unique Steam library roots, including modern and legacy VDF entries."""
+    libraries=[]
+    def add(p):
+        try:
+            p=Path(p)
+            if not p.is_absolute() or not (p/'steamapps').is_dir(): return
+            p=p.resolve()
+            if p not in libraries: libraries.append(p)
+        except (OSError,RuntimeError,ValueError):
+            pass
+    for root in steam_roots() if roots is None else roots:
+        root=Path(root)
+        add(root)
+        try:
+            folders=read_text_vdf(root/'steamapps/libraryfolders.vdf').get('libraryfolders',{})
+            if not isinstance(folders,dict): continue
+            for key,value in folders.items():
+                if not key.isdigit(): continue
+                if isinstance(value,dict): value=value.get('path')
+                if isinstance(value,str): add(value)
+        except (OSError,ValueError):
+            continue
+    return libraries
+
+def steam_game_data(game,roots=None):
+    """Find installed game Data directories without writing any Steam files."""
+    if game not in GAMES: raise ValueError('Unsupported game')
+    ids=(22300,22370) if game=='fallout3' else (22380,)
+    master=GAMES[game][2]
+    results=[]
+    for library in steam_libraries(roots):
+        for appid in ids:
+            try:
+                state=read_text_vdf(library/'steamapps'/f'appmanifest_{appid}.acf').get('appstate',{})
+                if not isinstance(state,dict) or state.get('appid')!=str(appid): continue
+                name=state.get('installdir')
+                if not isinstance(name,str) or name in ('','.','..') or '/' in name or '\\' in name: continue
+                data=(library/'steamapps/common'/name/'Data').resolve()
+                if (data/master).is_file() and data not in results: results.append(data)
+            except (OSError,ValueError,RuntimeError):
+                continue
+    return results
