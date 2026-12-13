@@ -204,3 +204,30 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(palette['success'],512)
             self.assertEqual(palette['error'],1024)
             init.assert_any_call(2,core.curses.COLOR_GREEN,-1)
+
+    def test_remember_profile_per_instance(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            root=base/'viva'; other=base/'ttw'
+            def make_profile(instance,name):
+                p=instance/'profiles'/name
+                p.mkdir(parents=True)
+                for n in ('modlist.txt','plugins.txt','loadorder.txt'): (p/n).touch()
+                return p
+            first=make_profile(root,'Default')
+            last=make_profile(root,'Viva New Vegas Extended')
+            outside=make_profile(other,'Default')
+            with patch.object(settings,'CONFIG',base/'config'):
+                settings.write_private(settings.CONFIG/'instances.json',json.dumps({
+                    str(root):{'game':'newvegas','data':'/game/Data'},
+                    str(other):{'game':'ttw','data':'/game/Data'}
+                }).encode())
+                settings.remember_profile(root,last)
+                settings.remember_profile(root,outside)
+                record=settings.load()[str(root)]
+                self.assertEqual(record['last_profile'],last.name)
+                self.assertNotIn('last_profile',settings.load()[str(other)])
+                self.assertEqual(settings.preferred_profiles([first,last],record['last_profile']),[last,first])
+                self.assertEqual(settings.preferred_profiles([first],record['last_profile']),[first])
+                self.assertEqual(settings.preferred_profiles([first,last]),[first,last])
