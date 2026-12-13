@@ -129,3 +129,47 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual([c.args[2].name for c in ui.install_archive.call_args_list],['1.zip','3.zip'])
                 self.assertIn('download failed',ui.message.call_args.args[1])
                 self.assertIn('installed and enabled',ui.message.call_args.args[1])
+
+    def test_menu_space_filter_and_cursor(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock(); state={}
+        items=[('Alpha',1),('Beta',2),('Gamma',3)]
+        ui.s.get_wch.side_effect=[core.curses.KEY_DOWN,' ']
+        self.assertEqual(ui.choose('Mods',items,state=state),2)
+        ui.s.get_wch.side_effect=[' ']
+        self.assertEqual(ui.choose('Mods',[('Alpha',1),('Beta enabled',2),('Gamma',3)],state=state,space_action=True),('@space',2))
+        ui.s.get_wch.side_effect=['/','g','a','m','\n',' ']
+        self.assertEqual(ui.choose('Mods',items,state=state),3)
+        self.assertEqual(state['query'],'gam')
+        ui.s.get_wch.side_effect=['\x15',core.curses.KEY_DOWN,' ']
+        self.assertEqual(ui.choose('Mods',items,state=state),2)
+        ui.s.get_wch.side_effect=[core.curses.KEY_LEFT]
+        self.assertIsNone(ui.choose('Mods',items,state=state))
+    def test_multiselect_space_keeps_highlight(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock()
+        records=[{'file_id':1,'category_name':'MAIN','name':'Main'},
+                 {'file_id':2,'category_name':'OPTIONAL','name':'Patch'},
+                 {'file_id':3,'category_name':'OPTIONAL','name':'Extra'}]
+        ui.s.get_wch.side_effect=[core.curses.KEY_DOWN,' ',core.curses.KEY_DOWN,' ','\n']
+        self.assertEqual(ui.select_nexus_files(7,records),records)
+    def test_confirmation_single_screen(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock()
+        ui.s.getch.side_effect=[32]
+        self.assertFalse(ui.confirm('Remove?','Details'))
+        ui.s.getch.side_effect=[core.curses.KEY_RIGHT,32]
+        self.assertTrue(ui.confirm('Install?','Details'))
+        ui.s.getch.side_effect=[ord('y')]
+        self.assertTrue(ui.confirm('Install?','Details'))
+        ui.s.getch.side_effect=[27]
+        self.assertFalse(ui.confirm('Install?','Details'))
+    def test_main_menu_opens_single_profile_directly(self):
+        ui=object.__new__(core.UI); ui.choose=Mock(); ui.profile_menu=Mock()
+        root=Path('/tmp/viva'); profile=root/'profiles/Default'
+        records={str(root):{'game':'newvegas','data':'/tmp/Data'}}
+        ui.choose.side_effect=[('instance',str(root)),'exit']
+        with patch.object(settings,'load',return_value=records), patch.object(core,'profiles',return_value=[profile]), patch.object(core,'GAME',None), patch.object(core,'DOMAIN','newvegas'):
+            ui.run()
+        ui.profile_menu.assert_called_once_with(root,profile)
+        self.assertEqual(ui.choose.call_count,2)
