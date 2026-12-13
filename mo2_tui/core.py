@@ -298,19 +298,54 @@ class UI:
     def __init__(self,s):
         self.s=s; s.keypad(True); curses.curs_set(0)
         if hasattr(curses,'set_escdelay'): curses.set_escdelay(100)
+        self.palette=self.init_palette()
+    @staticmethod
+    def init_palette():
+        # Keep terminal background and honor its ANSI theme. Never require color.
+        if os.environ.get('NO_COLOR'): return {}
         try:
-            curses.start_color(); curses.use_default_colors()
-            curses.init_pair(1,curses.COLOR_CYAN,-1)
-            curses.init_pair(2,curses.COLOR_GREEN,-1)
-            curses.init_pair(3,curses.COLOR_YELLOW,-1)
-        except curses.error: pass
+            if not curses.has_colors(): return {}
+            curses.start_color()
+            curses.use_default_colors()
+        except curses.error: return {}
+        palette={}
+        roles=[('accent',curses.COLOR_CYAN),('success',curses.COLOR_GREEN),
+               ('warning',curses.COLOR_YELLOW),('error',curses.COLOR_RED),
+               ('detail',curses.COLOR_MAGENTA),('info',curses.COLOR_BLUE)]
+        for index,(role,fg) in enumerate(roles,1):
+            if index>=curses.COLOR_PAIRS or fg>=curses.COLORS: continue
+            try:
+                curses.init_pair(index,fg,-1)
+                palette[role]=curses.color_pair(index)
+            except curses.error: continue
+        return palette
+    def style(self,role='',flags=0):
+        return getattr(self,'palette',{}).get(role,0)|flags
+    @staticmethod
+    def item_role(label):
+        if label.startswith(('[ON]','[x]')): return 'success'
+        if label.startswith(('[off]','[ ]')): return 'muted'
+        if label.startswith(('Remove ','Unregister ','Undo ','Remove stored')): return 'warning'
+        if label.startswith('Open '): return 'accent'
+        return ''
+    @staticmethod
+    def result_role(line):
+        text=line.casefold()
+        if any(x in text for x in (': file lookup or selection failed',': download failed',': installation refused')): return 'error'
+        if text.startswith(('downloaded ','already downloaded:','validated.')) or text.endswith(': installed and enabled'): return 'success'
+        if text.endswith((': skipped',': installation skipped')): return 'warning'
+        return ''
     def line(self,y,x,text,attr=0):
         h,w=self.s.getmaxyx()
         if y>=0 and y<h and x<w-1:
             try: self.s.addnstr(y,x,str(text),w-x-1,attr)
             except curses.error: pass
     def frame(self,title,sub=''):
-        self.s.erase(); self.line(0,1,' MO2 TUI | Fallout 3 / New Vegas / TTW ',curses.A_BOLD|curses.color_pair(1)); self.line(1,1,title,curses.A_BOLD); self.line(2,1,sub)
+        self.s.erase()
+        self.line(0,1,' MO2 TUI | Fallout 3 / New Vegas / TTW ',self.style('accent',curses.A_BOLD))
+        role='error' if any(word in title.casefold() for word in ('failed','refused')) else 'accent'
+        self.line(1,1,title,self.style(role,curses.A_BOLD))
+        self.line(2,1,sub,self.style('detail'))
     def choose(self,title,items,sub='',search=True,state=None,multi=False,space_action=False):
         # Caller-owned state keeps the highlighted item and filter across actions.
         state={} if state is None else state
@@ -328,17 +363,26 @@ class UI:
             self.frame(title,sub)
             if search:
                 self.line(3,1,f'Filter: {query}'+('▏' if editing else '')+f'  ({len(visible)}/{len(items)})',
-                          curses.A_BOLD if editing else curses.A_DIM)
+                          self.style('accent',curses.A_BOLD) if editing else curses.A_DIM)
             else: self.line(3,1,f'{len(visible)} items',curses.A_DIM)
-            if not visible: self.line(4,2,'No matching items' if query else 'Nothing here yet.')
+            if not visible: self.line(4,2,'No matching items' if query else 'Nothing here yet.',self.style('warning'))
             for i,(label,value) in enumerate(visible[top:top+rows],top):
-                self.line(4+i-top,2,('› ' if i==at else '  ')+label,curses.A_REVERSE if i==at else 0)
+                role=self.item_role(label)
+                flags=curses.A_DIM if role=='muted' else 0
+                if i==at:
+                    # Use reverse video for the whole focused row, even without color.
+                    text=('› '+label).ljust(max(0,w-3))
+                    attr=self.style('accent',curses.A_REVERSE|curses.A_BOLD)
+                else:
+                    text='  '+label
+                    attr=self.style(role,flags)
+                self.line(4+i-top,2,text,attr)
             if editing:
                 hint='Type to filter | Enter: done | Esc: cancel typing | Ctrl+U: clear'
             elif multi: hint='Space: toggle | Enter: apply | Esc: cancel'
             elif space_action: hint='Space: enable/disable | Enter: actions | Esc/Left: back'
             else: hint='Space/Enter/Right: open | Esc/Left: back'
-            self.line(h-3,1,hint,curses.A_DIM)
+            self.line(h-3,1,hint,self.style('accent'))
             self.line(h-2,1,'↑↓: move | PgUp/PgDn: scroll'+(' | /: search | Ctrl+U: clear' if search else ''),curses.A_DIM)
             self.s.refresh(); raw=self.s.get_wch()
             key=ord(raw) if isinstance(raw,str) else raw
@@ -380,7 +424,7 @@ class UI:
                 offset=max(0,min(offset,pos))
                 if pos>=offset+width: offset=pos-width+1
                 self.frame(label,'Enter: accept | Ctrl+U: clear | Esc: cancel')
-                self.line(4,1,'> '+value[offset:offset+width])
+                self.line(4,1,'> '+value[offset:offset+width],self.style('accent',curses.A_BOLD))
                 try: self.s.move(4,3+pos-offset)
                 except curses.error: pass
                 self.s.refresh(); key=self.s.get_wch()
@@ -402,11 +446,11 @@ class UI:
         top=0
         while True:
             h,w=self.s.getmaxyx(); rows=max(1,h-5)
-            lines=[s for line in str(message).splitlines() for s in (textwrap.wrap(line,width=max(12,w-4),replace_whitespace=False) or [''])]
+            lines=[(s,self.result_role(line)) for line in str(message).splitlines() for s in (textwrap.wrap(line,width=max(12,w-4),replace_whitespace=False) or [''])]
             top=max(0,min(top,max(0,len(lines)-rows)))
             self.frame(title)
-            for i,line in enumerate(lines[top:top+rows]): self.line(i+3,2,line)
-            self.line(h-1,1,'↑↓: scroll | Space/Enter/Esc: return',curses.A_DIM); self.s.refresh()
+            for i,(line,role) in enumerate(lines[top:top+rows]): self.line(i+3,2,line,self.style(role))
+            self.line(h-1,1,'↑↓: scroll | Space/Enter/Esc: return',self.style('accent')); self.s.refresh()
             key=self.s.getch()
             if key in (10,13,27,32,curses.KEY_ENTER,curses.KEY_LEFT): return
             if key==curses.KEY_UP: top-=1
@@ -422,9 +466,9 @@ class UI:
             top=max(0,min(top,max(0,len(lines)-rows)))
             self.frame(title)
             for i,line in enumerate(lines[top:top+rows]): self.line(i+3,2,line)
-            self.line(h-4,2,'[ Cancel ]',0 if yes else curses.A_REVERSE)
-            self.line(h-4,17,'[ Apply ]',curses.A_REVERSE if yes else 0)
-            self.line(h-2,1,'←→: choose | Space/Enter: accept | Y/N | Esc: cancel',curses.A_DIM)
+            self.line(h-4,2,'[ Cancel ]',self.style('warning',0 if yes else curses.A_REVERSE))
+            self.line(h-4,17,'[ Apply ]',self.style('success',curses.A_REVERSE if yes else 0))
+            self.line(h-2,1,'←→: choose | Space/Enter: accept | Y/N | Esc: cancel',self.style('accent'))
             self.line(h-1,1,'↑↓ / PgUp/PgDn: scroll details',curses.A_DIM)
             self.s.refresh(); key=self.s.getch()
             if key in (27,ord('n'),ord('N')): return False
@@ -457,9 +501,9 @@ class UI:
                 h,w=self.s.getmaxyx()
                 self.frame('Nexus batch queue','Paste mod IDs or full URLs (spaces, commas or newlines)')
                 visible=rows[-max(1,h-8):]
-                for i,row in enumerate(visible): self.line(3+i,1,row)
-                self.line(max(4,h-4),1,'> '+value[-max(1,w-5):])
-                self.line(h-2,1,'Enter: add line | Ctrl+D: review | Ctrl+U: clear line | Esc: cancel')
+                for i,row in enumerate(visible): self.line(3+i,1,row,self.style('success'))
+                self.line(max(4,h-4),1,'> '+value[-max(1,w-5):],self.style('accent',curses.A_BOLD))
+                self.line(h-2,1,'Enter: add line | Ctrl+D: review | Ctrl+U: clear line | Esc: cancel',self.style('accent'))
                 self.s.refresh(); key=self.s.get_wch()
                 if key=='\x1b': return None
                 if key=='\x04': return '\n'.join(rows+[value])
@@ -644,8 +688,8 @@ class UI:
             self.line(3,1,f'Installation {at+1} of {len(candidates)}')
             path=str(candidates[at])
             for i,row in enumerate(textwrap.wrap(path,width=max(1,w-4),break_on_hyphens=False)):
-                self.line(5+i,2,row)
-            self.line(h-3,1,'Space/Enter: accept | Ctrl+E / E: custom path',curses.A_DIM)
+                self.line(5+i,2,row,self.style('success'))
+            self.line(h-3,1,'Space/Enter: accept | Ctrl+E / E: custom path',self.style('accent'))
             self.line(h-2,1,'Up/Down: switch installation | Esc: cancel',curses.A_DIM)
             self.s.refresh(); key=self.s.getch()
             if key==27: return None
