@@ -424,7 +424,7 @@ class UI:
         role='error' if any(word in title.casefold() for word in ('failed','refused')) else 'accent'
         self.line(1,1,title,self.style(role,curses.A_BOLD))
         self.line(2,1,sub,self.style('detail'))
-    def choose(self,title,items,sub='',search=True,state=None,multi=False,space_action=False,shortcuts=None):
+    def choose(self,title,items,sub='',search=True,state=None,multi=False,space_action=False,shortcuts=None,tab=None):
         # Caller-owned state keeps the highlighted item and filter across actions.
         state={} if state is None else state
         query=state.get('query','') if search else ''
@@ -434,16 +434,20 @@ class UI:
             at=next((i for i,(_,v) in enumerate(visible) if v==state['value']),at)
         while True:
             visible=[(label,value) for label,value in items if query.casefold() in label.casefold()]
-            h,w=self.s.getmaxyx(); rows=max(1,h-7)
+            h,w=self.s.getmaxyx(); extra=1 if tab else 0; rows=max(1,h-7-extra)
             at=max(0,min(at,len(visible)-1))
             top=max(0,min(top,at,max(0,len(visible)-rows)))
             if at>=top+rows: top=at-rows+1
             self.frame(title,sub)
+            if tab:
+                for name,x in (('Mods',2),('Plugins',12)):
+                    selected=name==tab
+                    self.line(3,x,f' {name} ',self.style('accent',curses.A_REVERSE|curses.A_BOLD) if selected else curses.A_DIM)
             if search:
-                self.line(3,1,f'Filter: {query}'+('▏' if editing else '')+f'  ({len(visible)}/{len(items)})',
+                self.line(3+extra,1,f'Filter: {query}'+('▏' if editing else '')+f'  ({len(visible)}/{len(items)})',
                           self.style('accent',curses.A_BOLD) if editing else curses.A_DIM)
-            else: self.line(3,1,f'{len(visible)} items',curses.A_DIM)
-            if not visible: self.line(4,2,'No matching items' if query else 'Nothing here yet.',self.style('warning'))
+            else: self.line(3+extra,1,f'{len(visible)} items',curses.A_DIM)
+            if not visible: self.line(4+extra,2,'No matching items' if query else 'Nothing here yet.',self.style('warning'))
             for i,(label,value) in enumerate(visible[top:top+rows],top):
                 role=self.item_role(label)
                 flags=curses.A_DIM if role=='muted' else 0
@@ -454,7 +458,7 @@ class UI:
                 else:
                     text='  '+label
                     attr=self.style(role,flags)
-                self.line(4+i-top,2,text,attr)
+                self.line(4+extra+i-top,2,text,attr)
             if editing:
                 hint='Type to filter | Enter: done | Esc: cancel typing | Ctrl+U: clear'
             elif multi: hint='Space: toggle | Enter: apply | Esc: cancel'
@@ -462,9 +466,14 @@ class UI:
             elif space_action: hint='Space: enable/disable | Enter: actions | Esc/Left: back'
             else: hint='Space/Enter/Right: open | Esc/Left: back'
             self.line(h-3,1,hint,self.style('accent'))
-            self.line(h-2,1,'↑↓: move | PgUp/PgDn: scroll'+(' | /: search | Ctrl+U: clear' if search else ''),curses.A_DIM)
+            self.line(h-2,1,('Tab: switch | ' if tab else '')+'↑↓: move | /: search | Esc: back' if tab else '↑↓: move | PgUp/PgDn: scroll'+(' | /: search | Ctrl+U: clear' if search else ''),curses.A_DIM)
             self.s.refresh(); raw=self.s.get_wch()
             key=ord(raw) if isinstance(raw,str) else raw
+            if tab and key in (9,getattr(curses,'KEY_BTAB',-1)):
+                state.update(query=query,at=at,top=top)
+                if visible: state['value']=visible[at][1]
+                else: state.pop('value',None)
+                return '@tab'
             if editing:
                 if key in (27,10,13,curses.KEY_ENTER): editing=False
                 elif key in (8,127,curses.KEY_BACKSPACE): query=query[:-1]; at=top=0
@@ -711,13 +720,14 @@ class UI:
             if delta is not None:
                 dest=max(0,min(len(order)-1,at+delta))
                 order.insert(dest,order.pop(at)); at=dest
-    def plugin_menu(self,root,p):
-        cursor={}
+    def plugin_menu(self,root,p,cursor=None):
+        cursor={} if cursor is None else cursor
         while True:
             order=active_plugin_order(load_profile(p))
             chosen=self.choose('Active plugin load order',[(f'{i:02X}  {name}',name) for i,name in enumerate(order)],
-                               f'{root.name} | {p.name}',state=cursor,shortcuts={ord('m'):'@move',ord('M'):'@move'})
+                               f'{root.name} | {p.name} | active plugins',state=cursor,shortcuts={ord('m'):'@move',ord('M'):'@move'},tab='Plugins')
             if chosen is None: return
+            if chosen=='@tab': return '@tab'
             try:
                 if isinstance(chosen,tuple):
                     name=chosen[1]
@@ -733,15 +743,30 @@ class UI:
                     self.message(chosen,('Master' if master else 'Plugin')+'\nMasters: '+(', '.join(deps) or '(none)'))
             except (Problem,OSError,ValueError) as e: self.message('Action refused / failed',str(e))
     def manage(self,root,p):
-        cursor={}
+        cursors={'Mods':{},'Plugins':{}}
+        tab='Mods'
+        while True:
+            if tab=='Mods':
+                result=self.mod_menu(root,p,cursors[tab])
+            else:
+                try:
+                    result=self.plugin_menu(root,p,cursors[tab])
+                except (Problem,OSError,ValueError) as e:
+                    self.message('Plugin load order unavailable',str(e))
+                    tab='Mods'
+                    continue
+            if result!='@tab': return
+            tab='Plugins' if tab=='Mods' else 'Mods'
+    def mod_menu(self,root,p,cursor):
         shortcuts={ord('m'):'@move',ord('M'):'@move',ord('d'):'@disable',ord('D'):'@disable',
                    ord('u'):'@remove',ord('U'):'@remove'}
         while True:
             raw=read(p/'modlist.txt'); ml=mod_states(raw)
             rows=priority_rows(root,raw)
             chosen=self.choose('Installed mods — priority order',[(label,name) for label,name,_ in rows],
-                               f'{root.name} | {p.name} | lowest → highest priority',state=cursor,space_action=True,shortcuts=shortcuts)
+                               f'{root.name} | {p.name} | lowest → highest priority',state=cursor,space_action=True,shortcuts=shortcuts,tab='Mods')
             if chosen is None: return
+            if chosen=='@tab': return '@tab'
             direct,name=chosen if isinstance(chosen,tuple) else (None,chosen)
             folder=next((f for _,n,f in rows if n==name),None)
             try:
@@ -778,13 +803,12 @@ class UI:
         while True:
             state=mod_states(read(p/'modlist.txt')); count=sum(x=='+' for x in state.values())
             action=self.choose(f'{root.name} / {p.name}',[
-                (f'Manage installed mods ({count} enabled)','manage'),('Batch Nexus download / install','download'),('Install downloaded archive','install'),('Manage plugin load order','plugins'),('Audit active plugin dependencies','audit'),('Duplicate profile (configuration only)','clone'),('Undo last TUI transaction in this instance','undo')],f'{len(active(read(p/"plugins.txt")))} active plugins',search=False,state=cursor)
+                (f'Manage mods & plugins ({count} mods enabled)','manage'),('Batch Nexus download / install','download'),('Install downloaded archive','install'),('Audit active plugin dependencies','audit'),('Duplicate profile (configuration only)','clone'),('Undo last TUI transaction in this instance','undo')],f'{len(active(read(p/"plugins.txt")))} active plugins',search=False,state=cursor)
             if action is None: return
             try:
                 if action=='manage': self.manage(root,p)
                 elif action=='download': self.download(root,p)
                 elif action=='install': self.install(root,p)
-                elif action=='plugins': self.plugin_menu(root,p)
                 elif action=='audit':
                     old=load_profile(p); found=sorted(issues(root,old['modlist.txt'],old['plugins.txt']))
                     self.message('Master dependency audit','\n'.join(found) if found else 'No missing active masters, missing plugin files or master-order problems detected.\nThis is not a record-level conflict check.')
