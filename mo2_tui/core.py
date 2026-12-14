@@ -244,6 +244,84 @@ def remove_mod(root,p,folder):
     b=transaction(root,ch,[(folder,None)],'remove '+folder.name)
     return f'Moved to recoverable backup: {b}'
 
+
+def priority_entries(lines):
+    """MO2 serializes the highest priority first; display lowest first."""
+    return [(row[1:],row[0]) for row in reversed(lines) if row and row[0] in '+-']
+
+def priority_rows(root,lines):
+    folders={p.name:p for p in mods(root)}
+    entries=priority_entries(lines)
+    rows=[]
+    for priority,(name,state) in enumerate(entries):
+        folder=folders.pop(name,None)
+        if name.casefold().endswith('_separator'):
+            label=f'[{priority:03d}] --- {name[:-10]} ---'
+        else:
+            label=f'[{"ON" if state=="+" else "off"}] {priority:03d}  {name}'
+            if folder is None: label+=' (missing)'
+        rows.append((label,name,folder))
+    for name,folder in folders.items():
+        rows.append((f'[off]  ---  {name} (not in profile)',name,folder))
+    return rows
+
+def reorder_mods(root,p,before,ordered):
+    old=load_profile(p)
+    current=priority_entries(old['modlist.txt'])
+    if current!=before: raise Problem('Mod priority changed; reopen move mode.')
+    names=[name for name,state in current]
+    if len(set(names))!=len(names) or len(ordered)!=len(names) or set(ordered)!=set(names):
+        raise Problem('Invalid or ambiguous mod priority list.')
+    if ordered==names: return 'No changes needed.'
+    states=dict(current); new={k:list(v) for k,v in old.items()}
+    replacement=iter([states[name]+name for name in reversed(ordered)])
+    new['modlist.txt']=[next(replacement) if row and row[0] in '+-' else row for row in old['modlist.txt']]
+    check_order(root,old,new)
+    b=transaction(root,changes_for(p,new),action='reorder mod priority')
+    return f'Saved mod priority. Backup: {b}'
+
+def active_plugin_order(profile):
+    enabled={name.casefold():name for name in active(profile['plugins.txt'])}
+    order=[enabled[slug(x)] for x in profile['loadorder.txt'] if slug(x) in enabled]
+    if len(order)!=len(enabled) or len(set(x.casefold() for x in order))!=len(order):
+        raise Problem('Active plugins and loadorder.txt disagree; repair in MO2 first.')
+    return order
+
+def reorder_plugins(root,p,before,ordered):
+    old=load_profile(p)
+    current=active_plugin_order(old)
+    if current!=before: raise Problem('Plugin load order changed; reopen move mode.')
+    if len(ordered)!=len(current) or set(ordered)!=set(current):
+        raise Problem('Invalid plugin load order.')
+    if ordered==current: return 'No changes needed.'
+    base={'falloutnv.esm','fallout3.esm'}
+    if any(x.casefold() in base and ordered.index(x)!=current.index(x) for x in current):
+        raise Problem('The base game master cannot be moved.')
+    ix=index(root,old['modlist.txt'])
+    def violations(order):
+        regular=False; result=set()
+        for name in order:
+            path=ix.get(name.casefold())
+            if path is None: raise Problem(f'Active plugin not found: {name}')
+            master,_=header(path)
+            if master and regular: result.add(name.casefold())
+            if not master: regular=True
+        # Compare dependency order using the real loadorder, not just plugins.txt.
+        result.update(issues(root,old['modlist.txt'],order))
+        return result
+    added=violations(ordered)-violations(current)
+    if added: raise Problem('Invalid plugin order (master or dependency):\n'+'\n'.join(sorted(added)[:20]))
+    new={k:list(v) for k,v in old.items()}
+    for key in ('loadorder.txt','plugins.txt'):
+        slots={x.casefold() for x in current}
+        entries={slug(x):x for x in old[key] if slug(x) in slots}
+        if len(entries)!=len(slots): raise Problem(f'Active entries disagree in {key}.')
+        replacement=iter(entries[x.casefold()] for x in ordered)
+        new[key]=[next(replacement) if slug(x) in slots else x for x in old[key]]
+    check_order(root,old,new)
+    b=transaction(root,changes_for(p,new),action='reorder plugins')
+    return f'Saved plugin load order. Backup: {b}'
+
 def clone_profile(root, profile, name):
     require_closed()
     if not name or name in ('.','..') or '/' in name or '\\' in name or any(ord(c)<32 for c in name): raise Problem('Invalid profile name')
@@ -297,85 +375,211 @@ def extract(archive,stage):
 class UI:
     def __init__(self,s):
         self.s=s; s.keypad(True); curses.curs_set(0)
+        if hasattr(curses,'set_escdelay'): curses.set_escdelay(100)
+        self.palette=self.init_palette()
+    @staticmethod
+    def init_palette():
+        # Keep terminal background and honor its ANSI theme. Never require color.
+        if os.environ.get('NO_COLOR'): return {}
         try:
-            curses.start_color(); curses.use_default_colors()
-            curses.init_pair(1,curses.COLOR_CYAN,-1)
-            curses.init_pair(2,curses.COLOR_GREEN,-1)
-            curses.init_pair(3,curses.COLOR_YELLOW,-1)
-        except curses.error: pass
+            if not curses.has_colors(): return {}
+            curses.start_color()
+            curses.use_default_colors()
+        except curses.error: return {}
+        palette={}
+        roles=[('accent',curses.COLOR_CYAN),('success',curses.COLOR_GREEN),
+               ('warning',curses.COLOR_YELLOW),('error',curses.COLOR_RED),
+               ('detail',curses.COLOR_MAGENTA),('info',curses.COLOR_BLUE)]
+        for index,(role,fg) in enumerate(roles,1):
+            if index>=curses.COLOR_PAIRS or fg>=curses.COLORS: continue
+            try:
+                curses.init_pair(index,fg,-1)
+                palette[role]=curses.color_pair(index)
+            except curses.error: continue
+        return palette
+    def style(self,role='',flags=0):
+        return getattr(self,'palette',{}).get(role,0)|flags
+    @staticmethod
+    def item_role(label):
+        if label.startswith(('[ON]','[x]')): return 'success'
+        if label.startswith(('[off]','[ ]')): return 'muted'
+        if label.startswith(('Remove ','Unregister ','Undo ','Remove stored')): return 'warning'
+        if label.startswith('Open '): return 'accent'
+        return ''
+    @staticmethod
+    def result_role(line):
+        text=line.casefold()
+        if any(x in text for x in (': file lookup or selection failed',': download failed',': installation refused')): return 'error'
+        if text.startswith(('downloaded ','already downloaded:','validated.')) or text.endswith(': installed and enabled'): return 'success'
+        if text.endswith((': skipped',': installation skipped')): return 'warning'
+        return ''
     def line(self,y,x,text,attr=0):
         h,w=self.s.getmaxyx()
         if y>=0 and y<h and x<w-1:
             try: self.s.addnstr(y,x,str(text),w-x-1,attr)
             except curses.error: pass
     def frame(self,title,sub=''):
-        self.s.erase(); self.line(0,1,' MO2 TUI | Fallout 3 / New Vegas / TTW ',curses.A_BOLD|curses.color_pair(1)); self.line(1,1,title,curses.A_BOLD); self.line(2,1,sub)
-    def choose(self,title,items,sub='',search=True):
-        # Items are (label, value) pairs.
-        query=''; at=0; top=0
+        self.s.erase()
+        self.line(0,1,' MO2 TUI | Fallout 3 / New Vegas / TTW ',self.style('accent',curses.A_BOLD))
+        role='error' if any(word in title.casefold() for word in ('failed','refused')) else 'accent'
+        self.line(1,1,title,self.style(role,curses.A_BOLD))
+        self.line(2,1,sub,self.style('detail'))
+    def choose(self,title,items,sub='',search=True,state=None,multi=False,space_action=False,shortcuts=None,tab=None):
+        # Caller-owned state keeps the highlighted item and filter across actions.
+        state={} if state is None else state
+        query=state.get('query','') if search else ''
+        at=state.get('at',0); top=state.get('top',0); editing=False
+        visible=[(label,value) for label,value in items if query.casefold() in label.casefold()]
+        if 'value' in state:
+            at=next((i for i,(_,v) in enumerate(visible) if v==state['value']),at)
         while True:
             visible=[(label,value) for label,value in items if query.casefold() in label.casefold()]
-            h,w=self.s.getmaxyx(); rows=max(1,h-6)
-            at=max(0,min(at,len(visible)-1)); top=max(0,min(top,at))
+            h,w=self.s.getmaxyx(); extra=1 if tab else 0; rows=max(1,h-7-extra)
+            at=max(0,min(at,len(visible)-1))
+            top=max(0,min(top,at,max(0,len(visible)-rows)))
             if at>=top+rows: top=at-rows+1
             self.frame(title,sub)
-            self.line(3,1,f' {len(visible)}/{len(items)} items'+(f' | Filter: {query}' if query else ''))
+            if tab:
+                for name,x in (('Mods',2),('Plugins',12)):
+                    selected=name==tab
+                    self.line(3,x,f' {name} ',self.style('accent',curses.A_REVERSE|curses.A_BOLD) if selected else curses.A_DIM)
+            if search:
+                self.line(3+extra,1,f'Filter: {query}'+('▏' if editing else '')+f'  ({len(visible)}/{len(items)})',
+                          self.style('accent',curses.A_BOLD) if editing else curses.A_DIM)
+            else: self.line(3+extra,1,f'{len(visible)} items',curses.A_DIM)
+            if not visible: self.line(4+extra,2,'No matching items' if query else 'Nothing here yet.',self.style('warning'))
             for i,(label,value) in enumerate(visible[top:top+rows],top):
-                self.line(4+i-top,2,('> ' if i==at else '  ')+label,curses.A_REVERSE if i==at else 0)
-            self.line(h-2,1,'Up/Down  Enter: select  /: filter  Esc: back' if search else 'Up/Down  Enter: select  Esc: back',curses.A_DIM)
-            self.s.refresh(); key=self.s.getch()
-            if key in (27,): return None
+                role=self.item_role(label)
+                flags=curses.A_DIM if role=='muted' else 0
+                if i==at:
+                    # Use reverse video for the whole focused row, even without color.
+                    text=('› '+label).ljust(max(0,w-3))
+                    attr=self.style('accent',curses.A_REVERSE|curses.A_BOLD)
+                else:
+                    text='  '+label
+                    attr=self.style(role,flags)
+                self.line(4+extra+i-top,2,text,attr)
+            if editing:
+                hint='Type to filter | Enter: done | Esc: cancel typing | Ctrl+U: clear'
+            elif multi: hint='Space: toggle | Enter: apply | Esc: cancel'
+            elif shortcuts: hint='M: move | D: disable | U: uninstall | Space: toggle | Enter: actions' if space_action else 'M: move plugin | Esc/Left: back'
+            elif space_action: hint='Space: enable/disable | Enter: actions | Esc/Left: back'
+            else: hint='Space/Enter/Right: open | Esc/Left: back'
+            self.line(h-3,1,hint,self.style('accent'))
+            self.line(h-2,1,('Tab: switch | ' if tab else '')+'↑↓: move | /: search | Esc: back' if tab else '↑↓: move | PgUp/PgDn: scroll'+(' | /: search | Ctrl+U: clear' if search else ''),curses.A_DIM)
+            self.s.refresh(); raw=self.s.get_wch()
+            key=ord(raw) if isinstance(raw,str) else raw
+            if tab and key in (9,getattr(curses,'KEY_BTAB',-1)):
+                state.update(query=query,at=at,top=top)
+                if visible: state['value']=visible[at][1]
+                else: state.pop('value',None)
+                return '@tab'
+            if editing:
+                if key in (27,10,13,curses.KEY_ENTER): editing=False
+                elif key in (8,127,curses.KEY_BACKSPACE): query=query[:-1]; at=top=0
+                elif key==21: query=''; at=top=0
+                elif key in (curses.KEY_UP,curses.KEY_DOWN,curses.KEY_PPAGE,curses.KEY_NPAGE):
+                    editing=False
+                    at+= {curses.KEY_UP:-1,curses.KEY_DOWN:1,curses.KEY_PPAGE:-rows,curses.KEY_NPAGE:rows}[key]
+                elif isinstance(raw,str) and raw.isprintable(): query+=raw; at=top=0
+                continue
+            if key in (27,curses.KEY_LEFT):
+                return None
             if key in (curses.KEY_UP,ord('k')): at-=1
             elif key in (curses.KEY_DOWN,ord('j')): at+=1
             elif key==curses.KEY_PPAGE: at-=rows
             elif key==curses.KEY_NPAGE: at+=rows
             elif key==curses.KEY_HOME: at=0
             elif key==curses.KEY_END: at=len(visible)-1
-            elif key in (10,13,curses.KEY_ENTER) and visible: return visible[at][1]
-            elif key==ord('/') and search:
-                q=self.ask('Filter',query)
-                if q is not None: query=q; at=top=0
+            elif key==ord('/') and search: editing=True
+            elif key==21 and search: query=''; at=top=0
+            elif shortcuts and key in shortcuts and visible:
+                value=visible[at][1]
+                state.update(query=query,at=at,top=top,value=value)
+                return (shortcuts[key],value)
+            elif key in (10,13,curses.KEY_ENTER,32,curses.KEY_RIGHT):
+                if multi and key in (10,13,curses.KEY_ENTER):
+                    state.update(query=query,at=at,top=top)
+                    return '@apply'
+                if multi and key==curses.KEY_RIGHT: continue
+                if not visible: continue
+                value=visible[at][1]
+                state.update(query=query,at=at,top=top,value=value)
+                if space_action and key==32: return ('@space',value)
+                return value
     def ask(self,label,default=''):
-        self.frame(label,'Enter: accept | Ctrl+U: clear | Esc: cancel'); value=default
+        value=default; pos=len(value); offset=0
         curses.curs_set(1)
         try:
             while True:
-                self.line(4,1,' '*(max(1,self.s.getmaxyx()[1]-3)))
-                self.line(4,1,'> '+value[-max(1,self.s.getmaxyx()[1]-5):]); self.s.refresh()
-                key=self.s.get_wch()
+                h,w=self.s.getmaxyx(); width=max(1,w-5)
+                offset=max(0,min(offset,pos))
+                if pos>=offset+width: offset=pos-width+1
+                self.frame(label,'Enter: accept | Ctrl+U: clear | Esc: cancel')
+                self.line(4,1,'> '+value[offset:offset+width],self.style('accent',curses.A_BOLD))
+                try: self.s.move(4,3+pos-offset)
+                except curses.error: pass
+                self.s.refresh(); key=self.s.get_wch()
                 if key=='\x1b': return None
                 if key in ('\n','\r') or key==curses.KEY_ENTER: return value.strip()
-                if key in ('\b','\x7f',curses.KEY_BACKSPACE): value=value[:-1]
-                elif key=='\x15': value=''
-                elif isinstance(key,str) and key.isprintable(): value+=key
+                if key in ('\b','\x7f',curses.KEY_BACKSPACE):
+                    if pos: value=value[:pos-1]+value[pos:]; pos-=1
+                elif key==curses.KEY_DC: value=value[:pos]+value[pos+1:]
+                elif key==curses.KEY_LEFT: pos=max(0,pos-1)
+                elif key==curses.KEY_RIGHT: pos=min(len(value),pos+1)
+                elif key in (curses.KEY_HOME,'\x01'): pos=0
+                elif key in (curses.KEY_END,'\x05'): pos=len(value)
+                elif key=='\x15': value=''; pos=offset=0
+                elif isinstance(key,str) and key.isprintable():
+                    value=value[:pos]+key+value[pos:]; pos+=1
         finally: curses.curs_set(0)
     def message(self,title,message):
         import textwrap
         top=0
         while True:
             h,w=self.s.getmaxyx(); rows=max(1,h-5)
-            lines=[s for line in str(message).splitlines() for s in (textwrap.wrap(line,width=max(12,w-4),replace_whitespace=False) or [''])]
+            lines=[(s,self.result_role(line)) for line in str(message).splitlines() for s in (textwrap.wrap(line,width=max(12,w-4),replace_whitespace=False) or [''])]
             top=max(0,min(top,max(0,len(lines)-rows)))
             self.frame(title)
-            for i,line in enumerate(lines[top:top+rows]): self.line(i+3,2,line)
-            self.line(h-1,1,'Up/Down to scroll | Enter/Esc to return',curses.A_DIM); self.s.refresh()
+            for i,(line,role) in enumerate(lines[top:top+rows]): self.line(i+3,2,line,self.style(role))
+            self.line(h-1,1,'↑↓: scroll | Space/Enter/Esc: return',self.style('accent')); self.s.refresh()
             key=self.s.getch()
-            if key in (10,13,27,curses.KEY_ENTER): return
+            if key in (10,13,27,32,curses.KEY_ENTER,curses.KEY_LEFT): return
             if key==curses.KEY_UP: top-=1
             elif key==curses.KEY_DOWN: top+=1
             elif key==curses.KEY_PPAGE: top-=rows
             elif key==curses.KEY_NPAGE: top+=rows
     def confirm(self,title,body):
-        self.message(title,body)
-        return self.choose(title,[('No — cancel',False),('Yes — apply',True)],search=False) is True
+        import textwrap
+        top=0; yes=False
+        while True:
+            h,w=self.s.getmaxyx(); rows=max(1,h-7)
+            lines=[s for line in str(body).splitlines() for s in (textwrap.wrap(line,width=max(12,w-4),replace_whitespace=False) or [''])]
+            top=max(0,min(top,max(0,len(lines)-rows)))
+            self.frame(title)
+            for i,line in enumerate(lines[top:top+rows]): self.line(i+3,2,line)
+            self.line(h-4,2,'[ Cancel ]',self.style('warning',0 if yes else curses.A_REVERSE))
+            self.line(h-4,17,'[ Apply ]',self.style('success',curses.A_REVERSE if yes else 0))
+            self.line(h-2,1,'←→: choose | Space/Enter: accept | Y/N | Esc: cancel',self.style('accent'))
+            self.line(h-1,1,'↑↓ / PgUp/PgDn: scroll details',curses.A_DIM)
+            self.s.refresh(); key=self.s.getch()
+            if key in (27,ord('n'),ord('N')): return False
+            if key in (ord('y'),ord('Y')): return True
+            if key in (10,13,32,curses.KEY_ENTER): return yes
+            if key==curses.KEY_LEFT: yes=False
+            elif key==curses.KEY_RIGHT: yes=True
+            elif key==9: yes=not yes
+            elif key==curses.KEY_UP: top-=1
+            elif key==curses.KEY_DOWN: top+=1
+            elif key==curses.KEY_PPAGE: top-=rows
+            elif key==curses.KEY_NPAGE: top+=rows
     def select_plugins(self,folder):
-        files=list(plugins(folder).values()); selected=set()
+        files=list(plugins(folder).values()); selected=set(); cursor={}
         if not files: return []
         if len(files)==1: return [files[0].name]
         while True:
             choices=[(f'[{"x" if p.name in selected else " "}] {p.name}',p.name) for p in files]
-            choices.insert(0,('Apply selected plugins','@apply'))
-            choice=self.choose('Choose plugins to activate',choices,'Toggle each plugin with Enter. Review optional variants.')
+            choice=self.choose('Choose plugins to activate',choices,f'{len(selected)} selected | Review optional variants.',state=cursor,multi=True)
             if choice is None: return None
             if choice=='@apply': return sorted(selected)
             if choice in selected: selected.remove(choice)
@@ -389,9 +593,9 @@ class UI:
                 h,w=self.s.getmaxyx()
                 self.frame('Nexus batch queue','Paste mod IDs or full URLs (spaces, commas or newlines)')
                 visible=rows[-max(1,h-8):]
-                for i,row in enumerate(visible): self.line(3+i,1,row)
-                self.line(max(4,h-4),1,'> '+value[-max(1,w-5):])
-                self.line(h-2,1,'Enter: add line | Ctrl+D: review | Ctrl+U: clear line | Esc: cancel')
+                for i,row in enumerate(visible): self.line(3+i,1,row,self.style('success'))
+                self.line(max(4,h-4),1,'> '+value[-max(1,w-5):],self.style('accent',curses.A_BOLD))
+                self.line(h-2,1,'Enter: add line | Ctrl+D: review | Ctrl+U: clear line | Esc: cancel',self.style('accent'))
                 self.s.refresh(); key=self.s.get_wch()
                 if key=='\x1b': return None
                 if key=='\x04': return '\n'.join(rows+[value])
@@ -407,14 +611,13 @@ class UI:
             chosen=[f for f in records if int(f['file_id'])==exact]
             if len(chosen)!=1: raise Problem(f'Mod {mod}: requested file ID not available.')
             return chosen
-        selected=nexus.default_files(records)
+        selected=nexus.default_files(records); cursor={}
         while True:
-            items=[('Confirm selected files ('+str(len(selected))+')','@apply'),
-                   ('Skip this mod','@skip')]
+            items=[]
             for f in records:
                 fid=int(f['file_id'])
                 items.append((f"[{'x' if fid in selected else ' '}] {f.get('category_name')} | {f.get('name')} v{f.get('version')} | {fid}",fid))
-            choice=self.choose(f'Nexus mod {mod}: select files',items,'Enter toggles a file. Optional patches are not preselected.')
+            choice=self.choose(f'Nexus mod {mod}: select files',items,f'{len(selected)} selected | Esc skips this mod',state=cursor,multi=True)
             if choice in (None,'@skip'): return []
             if choice=='@apply':
                 return [f for f in records if int(f['file_id']) in selected]
@@ -442,8 +645,8 @@ class UI:
                     pair=(mod,int(f['file_id']))
                     if pair not in seen:
                         seen.add(pair); queue.append((mod,f))
-            except (Problem,ValueError,OSError,KeyError):
-                results.append(f'Mod {mod}: file lookup or selection failed')
+            except (Problem,ValueError,OSError,KeyError) as e:
+                results.append(f'Mod {mod}: file lookup or selection failed ({e})')
         if not queue:
             self.message('Batch summary','\n'.join(results) or 'No files selected.')
             return
@@ -456,8 +659,8 @@ class UI:
                 result=nexus.download(root,DOMAIN,mod,f)
                 results.append(result)
                 downloaded.append((mod,f,root/'downloads'/f['file_name']))
-            except (Problem,ValueError,OSError,KeyError):
-                results.append(f"Mod {mod} / file {f['file_id']}: download failed")
+            except (Problem,ValueError,OSError,KeyError) as e:
+                results.append(f"Mod {mod} / file {f['file_id']}: download failed ({e})")
         if mode=='install':
             for mod,f,archive in downloaded:
                 try:
@@ -493,15 +696,95 @@ class UI:
                 clean=lambda x:str(x).replace('\n',' ').replace('\r',' ')
                 (stage/'meta.ini').write_text('[General]\n'+'\n'.join(f'{k}={clean(v)}' for k,v in {'gameName':DOMAIN,'modid':g.get('modid','0'),'version':g.get('version',''),'installationFile':archive.name,'repository':'Nexus'}.items())+'\n')
             return apply_mod(root,p,dest,True,chosen,stage)
-    def manage(self,root,p):
+    def move_order(self,title,names,target,labels=None):
+        """Preview moving one selected entry; save once or cancel without writes."""
+        order=list(names)
+        if target not in order: raise Problem('Entry is not in the saved order.')
+        at=order.index(target); top=0
         while True:
-            ml=mod_states(read(p/'modlist.txt'))
-            folder=self.choose('Installed mods',[(f'[{"ON" if ml.get(m.name)=="+" else "off"}] {m.name}',m) for m in mods(root)],f'{root.name} | {p.name}')
-            if folder is None: return
-            enabled=ml.get(folder.name)=='+'
-            action=self.choose(folder.name,[('Inspect files and masters','info'),('Disable in this profile' if enabled else 'Enable in this profile','toggle'),('Enable selected plugins','enable'),('Remove mod from instance (recoverable)','remove')],search=False)
-            if action is None: continue
+            h,w=self.s.getmaxyx(); rows=max(1,h-6)
+            top=max(0,min(top,at,max(0,len(order)-rows)))
+            if at>=top+rows: top=at-rows+1
+            self.frame(title,'Move mode | changes are not saved until confirmed')
+            for i,name in enumerate(order[top:top+rows],top):
+                label=labels.get(name,name) if labels else name
+                self.line(3+i-top,2,f'{"›" if i==at else " "} {i:03d}  {label}',
+                          self.style('accent',curses.A_REVERSE|curses.A_BOLD) if i==at else 0)
+            self.line(h-3,1,'↑↓: move selected | PgUp/PgDn: move by page',self.style('accent'))
+            self.line(h-2,1,'M/Space/Enter: save | Esc/Left: cancel',curses.A_DIM)
+            self.s.refresh(); key=self.s.getch()
+            if key in (27,curses.KEY_LEFT): return None
+            if key in (ord('m'),ord('M'),32,10,13,curses.KEY_ENTER): return order
+            delta={curses.KEY_UP:-1,curses.KEY_DOWN:1,ord('k'):-1,ord('j'):1,
+                   curses.KEY_PPAGE:-rows,curses.KEY_NPAGE:rows}.get(key)
+            if delta is not None:
+                dest=max(0,min(len(order)-1,at+delta))
+                order.insert(dest,order.pop(at)); at=dest
+    def plugin_menu(self,root,p,cursor=None):
+        cursor={} if cursor is None else cursor
+        while True:
+            order=active_plugin_order(load_profile(p))
+            chosen=self.choose('Active plugin load order',[(f'{i:02X}  {name}',name) for i,name in enumerate(order)],
+                               f'{root.name} | {p.name} | active plugins',state=cursor,shortcuts={ord('m'):'@move',ord('M'):'@move'},tab='Plugins')
+            if chosen is None: return
+            if chosen=='@tab': return '@tab'
             try:
+                if isinstance(chosen,tuple):
+                    name=chosen[1]
+                    if name.casefold() in ('falloutnv.esm','fallout3.esm'): raise Problem('The base game master cannot be moved.')
+                    moved=self.move_order('Move plugin',order,name)
+                    if moved is not None and moved!=order:
+                        self.message('Plugin load order',reorder_plugins(root,p,order,moved))
+                else:
+                    ix=index(root,read(p/'modlist.txt'))
+                    path=ix.get(chosen.casefold())
+                    if path is None: raise Problem('Active plugin file not found.')
+                    master,deps=header(path)
+                    self.message(chosen,('Master' if master else 'Plugin')+'\nMasters: '+(', '.join(deps) or '(none)'))
+            except (Problem,OSError,ValueError) as e: self.message('Action refused / failed',str(e))
+    def manage(self,root,p):
+        cursors={'Mods':{},'Plugins':{}}
+        tab='Mods'
+        while True:
+            if tab=='Mods':
+                result=self.mod_menu(root,p,cursors[tab])
+            else:
+                try:
+                    result=self.plugin_menu(root,p,cursors[tab])
+                except (Problem,OSError,ValueError) as e:
+                    self.message('Plugin load order unavailable',str(e))
+                    tab='Mods'
+                    continue
+            if result!='@tab': return
+            tab='Plugins' if tab=='Mods' else 'Mods'
+    def mod_menu(self,root,p,cursor):
+        shortcuts={ord('m'):'@move',ord('M'):'@move',ord('d'):'@disable',ord('D'):'@disable',
+                   ord('u'):'@remove',ord('U'):'@remove'}
+        while True:
+            raw=read(p/'modlist.txt'); ml=mod_states(raw)
+            rows=priority_rows(root,raw)
+            chosen=self.choose('Installed mods — priority order',[(label,name) for label,name,_ in rows],
+                               f'{root.name} | {p.name} | lowest → highest priority',state=cursor,space_action=True,shortcuts=shortcuts,tab='Mods')
+            if chosen is None: return
+            if chosen=='@tab': return '@tab'
+            direct,name=chosen if isinstance(chosen,tuple) else (None,chosen)
+            folder=next((f for _,n,f in rows if n==name),None)
+            try:
+                if name.casefold().endswith('_separator') or folder is None:
+                    raise Problem('Separator or missing mod: this entry is read-only.')
+                if direct=='@move':
+                    before=priority_entries(raw); names=[n for n,_ in before]
+                    labels={n:f'[{"ON" if s=="+" else "off"}] {n}' for n,s in before}
+                    moved=self.move_order('Move mod priority',names,name,labels)
+                    if moved is not None and moved!=names:
+                        self.message('Mod priority',reorder_mods(root,p,before,moved))
+                    continue
+                enabled=ml.get(name)=='+'
+                if direct=='@disable' and not enabled: continue
+                action={'@space':'toggle','@disable':'toggle','@remove':'remove'}.get(direct)
+                if action is None:
+                    action=self.choose(folder.name,[('Inspect files and masters','info'),('Disable in this profile' if enabled else 'Enable in this profile','toggle'),('Enable selected plugins','enable'),('Remove mod from instance (recoverable)','remove')],search=False)
+                if action is None: continue
                 if action=='info':
                     out=[]
                     for f in plugins(folder).values():
@@ -509,23 +792,23 @@ class UI:
                         except Problem as e: out.append(str(e))
                     self.message(folder.name,'\n'.join(out) or 'No ESM/ESP plugins in root; likely asset or script-only mod.')
                 elif action in ('toggle','enable'):
-                    turn_on=not enabled or action=='enable'; chosen=self.select_plugins(folder) if turn_on else []
-                    if chosen is not None and self.confirm('Change active profile?',f'{"Enable" if turn_on else "Disable"} {folder.name}\n{p.name}\nPlugin selection: '+(', '.join(chosen) or '(none)')):
-                        self.message('Profile change',apply_mod(root,p,folder,turn_on,chosen))
-                elif action=='remove' and self.confirm('Remove mod?',f'{folder.name}\nThis removes its profile entries and moves the entire folder into a recoverable backup. Refuses if another profile has it enabled.'):
+                    turn_on=not enabled or action=='enable'; selected=self.select_plugins(folder) if turn_on else []
+                    if selected is not None and self.confirm('Change active profile?',f'{"Enable" if turn_on else "Disable"} {folder.name}\n{p.name}\nPlugin selection: '+(', '.join(selected) or '(none)')):
+                        self.message('Profile change',apply_mod(root,p,folder,turn_on,selected))
+                elif action=='remove' and self.confirm('Uninstall mod?',f'{folder.name}\nRemoves profile entries and moves the folder into a recoverable backup. Refuses if another profile enables it.'):
                     self.message('Removal',remove_mod(root,p,folder))
             except (Problem,OSError,ValueError,subprocess.CalledProcessError,zipfile.BadZipFile) as e: self.message('Action refused / failed',str(e))
     def profile_menu(self,root,p):
+        cursor={}
         while True:
             state=mod_states(read(p/'modlist.txt')); count=sum(x=='+' for x in state.values())
             action=self.choose(f'{root.name} / {p.name}',[
-                (f'Manage installed mods ({count} enabled)','manage'),('Batch Nexus download / install','download'),('Install downloaded archive','install'),('View active plugin load order','plugins'),('Audit active plugin dependencies','audit'),('Duplicate profile (configuration only)','clone'),('Undo last TUI transaction in this instance','undo')],f'{len(active(read(p/"plugins.txt")))} active plugins',search=False)
+                (f'Manage mods & plugins ({count} mods enabled)','manage'),('Batch Nexus download / install','download'),('Install downloaded archive','install'),('Audit active plugin dependencies','audit'),('Duplicate profile (configuration only)','clone'),('Undo last TUI transaction in this instance','undo')],f'{len(active(read(p/"plugins.txt")))} active plugins',search=False,state=cursor)
             if action is None: return
             try:
                 if action=='manage': self.manage(root,p)
                 elif action=='download': self.download(root,p)
                 elif action=='install': self.install(root,p)
-                elif action=='plugins': self.message('Active plugins','\n'.join(f'{i:02X}  {v}' for i,v in enumerate(active(read(p/'plugins.txt')))))
                 elif action=='audit':
                     old=load_profile(p); found=sorted(issues(root,old['modlist.txt'],old['plugins.txt']))
                     self.message('Master dependency audit','\n'.join(found) if found else 'No missing active masters, missing plugin files or master-order problems detected.\nThis is not a record-level conflict check.')
@@ -549,8 +832,9 @@ class UI:
                 elif isinstance(k,str) and k.isprintable(): value+=k
         finally: curses.curs_set(0)
     def settings_menu(self):
+        cursor={}
         while True:
-            a=self.choose('Settings',[('Set or refresh Nexus API key','key'),('Validate Nexus account','validate'),('Remove stored key','remove')],search=False)
+            a=self.choose('Settings',[('Set or refresh Nexus API key','key'),('Validate Nexus account','validate'),('Remove stored key','remove')],search=False,state=cursor)
             if a is None: return
             try:
                 if a=='key':
@@ -572,12 +856,12 @@ class UI:
             self.line(3,1,f'Installation {at+1} of {len(candidates)}')
             path=str(candidates[at])
             for i,row in enumerate(textwrap.wrap(path,width=max(1,w-4),break_on_hyphens=False)):
-                self.line(5+i,2,row)
-            self.line(h-3,1,'Enter: accept | Ctrl+E / E: custom path',curses.A_DIM)
+                self.line(5+i,2,row,self.style('success'))
+            self.line(h-3,1,'Space/Enter: accept | Ctrl+E / E: custom path',self.style('accent'))
             self.line(h-2,1,'Up/Down: switch installation | Esc: cancel',curses.A_DIM)
             self.s.refresh(); key=self.s.getch()
             if key==27: return None
-            if key in (10,13,curses.KEY_ENTER): return path
+            if key in (10,13,32,curses.KEY_ENTER,curses.KEY_RIGHT): return path
             if key in (curses.KEY_UP,ord('k')): at=(at-1)%len(candidates)
             elif key in (curses.KEY_DOWN,ord('j')): at=(at+1)%len(candidates)
             elif key in (5,ord('e'),ord('E')):
@@ -614,23 +898,40 @@ class UI:
             appid,b=steam.create(target,name,launcher,args); self.message('Shortcut created',f'ID: {appid}\nBackup: {b}\nRestart Steam to see entry.')
     def run(self):
         global GAME,DOMAIN
+        cursor={}
         while True:
-            a=self.choose('Main menu',[('Manage registered instances','manage'),('Register existing MO2 instance','register'),('Discover instances in a directory','discover'),('Unregister instance (does not delete files)','unregister'),('Create Steam library shortcut','steam'),('Settings / Nexus authentication','settings'),('Exit','exit')],search=False)
-            if a in (None,'exit'): return
             try:
+                records=settings.load()
+                items=[(f"Open {Path(p).name}  |  {settings.GAMES[v['game']][0]}",('instance',p)) for p,v in records.items()]
+                items.extend([('Register existing MO2 instance','register'),('Discover instances','discover'),
+                              ('Unregister instance (keeps files)','unregister'),('Create Steam library shortcut','steam'),
+                              ('Settings / Nexus authentication','settings'),('Exit','exit')])
+                a=self.choose('Instances & tools',items,'Choose an instance to manage its profiles.',search=False,state=cursor)
+                if a in (None,'exit'): return
                 if a=='settings': self.settings_menu(); continue
                 if a in ('register','discover'): self.register_menu(a=='discover'); continue
                 if a=='steam': self.steam_menu(); continue
-                records=settings.load()
-                root=self.choose('Registered instances',[(f"{Path(p).name} | {settings.GAMES[v['game']][0]} | {p}",Path(p)) for p,v in records.items()])
-                if root is None: continue
                 if a=='unregister':
-                    if self.confirm('Unregister?',str(root)): settings.unregister(root)
+                    root=self.choose('Unregister instance',[(str(p),Path(p)) for p in records])
+                    if root is not None and self.confirm('Unregister?',str(root)): settings.unregister(root)
                     continue
-                record=records[str(root)]; GAME=Path(record['data']); DOMAIN='newvegas' if record['game']=='ttw' else record['game']
+                if not isinstance(a,tuple) or a[0]!='instance': continue
+                root=Path(a[1]); record=records[str(root)]
+                GAME=Path(record['data']); DOMAIN='newvegas' if record['game']=='ttw' else record['game']
+                profile_cursor={}; available=profiles(root)
+                last=record.get('last_profile')
+                if len(available)==1:
+                    settings.remember_profile(root,available[0])
+                    self.profile_menu(root,available[0])
+                    continue
                 while True:
-                    p=self.choose('Select profile',[(x.name,x) for x in profiles(root)],root.name)
+                    available=settings.preferred_profiles(profiles(root),last)
+                    items=[(x.name+('  (last used)' if x.name==last else ''),x) for x in available]
+                    p=self.choose('Select profile',items,root.name,state=profile_cursor)
                     if p is None: break
+                    settings.remember_profile(root,p)
+                    last=p.name
+                    profile_cursor.update(value=p,query='',at=0,top=0)
                     self.profile_menu(root,p)
             except (Problem,OSError,ValueError,KeyError,subprocess.CalledProcessError,zipfile.BadZipFile) as e: self.message('Action failed',str(e))
 

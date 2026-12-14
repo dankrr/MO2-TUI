@@ -15,8 +15,20 @@ From the checkout, run `python3 -m mo2_tui`. To install as a command, use `pipx 
 1. Close Fallout and MO2 before changing profile data. Run the manager in a terminal or via SSH with a PTY (`ssh -t HOST`).
 2. Register an existing MO2 data directory containing `mods` and `profiles`, or discover instances by selecting a parent directory. Select the game. The manager detects Steam installations using library and app manifests (including secondary libraries, Flatpak Steam and Fallout 3 GOTY), and checks for the expected base ESM. Press Enter to accept, Up/Down to switch detected installations, or Ctrl+E (or E) to enter a custom `Data` path. If nothing is detected, enter the path manually. TTW uses the New Vegas Nexus domain and game data.
 3. In Settings, enter a personal Nexus API key (https://www.nexusmods.com/users/myaccount?tab=api). It is masked, validated before replacement, and stored with mode 0600 under `$XDG_CONFIG_HOME/mo2-tui` (defaults to `~/.config/mo2-tui`). Premium is required for unattended Nexus downloads. Existing external downloader credentials are not automatically read; enter the key once in this app.
-4. Select an instance and profile. Use **Batch Nexus download / install** to paste multiple Nexus mod IDs or game-specific URLs. Download only, or download and install into the selected profile. Choose compatibility patches and optional plugin variants manually.
-5. Manage installed mods, inspect masters, view active plugins, duplicate profile configuration without copying saves, or undo the most recent completed mod transaction. `/` filters lists; arrows navigate; Enter selects; Esc goes back.
+4. Select an instance and profile. Use **Batch Nexus download / install** to paste multiple Nexus mod IDs or game-specific URLs. Download only, or download and install into the selected profile. Choose compatibility patches and optional plugin variants manually. Registered instances appear directly in the main menu, and single-profile instances open without an additional selection screen. For instances with multiple profiles, the last opened profile is saved locally and appears first, already highlighted, even after a restart. This does not change MO2's own active profile.
+5. Manage installed mods, inspect masters, view active plugins, duplicate profile configuration without copying saves, or undo the most recent completed mod transaction. Space or Enter opens menu items; Left/Esc goes back. Press `/` to filter in place; Ctrl+U clears the filter. Space toggles installed mods or file checkboxes; Enter opens mod actions or applies a multi-selection.
+
+## Mod priority and plugin load order
+
+Open **Manage mods & plugins** from a profile. Press Tab (or Shift+Tab) to switch between the Mods and Plugins tabs without leaving the manager. Each tab retains its highlighted entry, scroll position and search filter, including when no items match. Esc returns to the profile menu.
+
+The Mods tab displays the saved MO2 priority order (low to high), including separators, rather than alphabetical folder order. Unlisted folders appear after the saved entries and cannot be moved until enabled in the profile. Use **M** to enter move mode, arrow keys to change position, and **M**, Space or Enter to save; Esc cancels. **D** disables the highlighted mod in this profile; **U** uninstalls it into a recoverable backup after confirmation. Space toggles, Enter opens actions.
+
+The Plugins tab displays active ESP/ESM files in their independent load order. M moves the selected plugin; the base game master stays fixed and invalid master/dependency order is refused. Inactive plugin entries are preserved, and the active order is saved to both `plugins.txt` and `loadorder.txt`. Reordering creates an undo transaction, and MO2 and the game must be closed. This does not automatically sort plugins or resolve record conflicts.
+
+## Terminal colors
+
+The interface uses your terminal's ANSI palette: cyan for navigation and focus, green for enabled mods and successful actions, muted text for disabled entries, yellow for caution or skipped items, red for batch errors, and magenta for contextual subtitles. Focus and checkbox states remain readable without color. Color is automatic when supported by curses; run `NO_COLOR=1 python3 -m mo2_tui` to disable it. No terminal theme changes or extra dependencies are required.
 
 ## Batch downloads and installation
 
@@ -28,7 +40,7 @@ https://www.nexusmods.com/newvegas/mods/73946
 https://www.nexusmods.com/newvegas/mods/83781?tab=files&file_id=1000133921
 ```
 
-Enter adds a line; Ctrl+D or Enter on an empty line reviews the queue. Select download-only or download-and-install. A unique main file is preselected; choose other variants and patches explicitly. A URL with a file_id selects that exact available file. Duplicate mod/file requests are deduplicated and URLs for a different game are rejected. Review the queue before any downloads begin.
+Enter adds a line; Ctrl+D or Enter on an empty line reviews the queue. Select download-only or download-and-install. A unique main file is preselected; use Space to toggle variants and patches, then Enter to apply or Esc to skip. A URL with a file_id selects that exact available file. Duplicate mod/file requests are deduplicated and URLs for a different game are rejected. Review the queue before any downloads begin.
 
 Installations run sequentially in queue order, prompting for the mod name, plugin choices and confirmation for each archive. Existing downloads are reused. Each successful installation has its own normal backup/undo transaction; the batch is not atomic, and failed or skipped items are reported in the final summary. Install prerequisites before dependent mods. FOMOD installers and ambiguous archives still require MO2; automatic dependency downloads, compatibility patch suggestions and updates are not supported.
 

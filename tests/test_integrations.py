@@ -129,3 +129,160 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual([c.args[2].name for c in ui.install_archive.call_args_list],['1.zip','3.zip'])
                 self.assertIn('download failed',ui.message.call_args.args[1])
                 self.assertIn('installed and enabled',ui.message.call_args.args[1])
+
+    def test_menu_space_filter_and_cursor(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock(); state={}
+        items=[('Alpha',1),('Beta',2),('Gamma',3)]
+        ui.s.get_wch.side_effect=[core.curses.KEY_DOWN,' ']
+        self.assertEqual(ui.choose('Mods',items,state=state),2)
+        ui.s.get_wch.side_effect=[' ']
+        self.assertEqual(ui.choose('Mods',[('Alpha',1),('Beta enabled',2),('Gamma',3)],state=state,space_action=True),('@space',2))
+        ui.s.get_wch.side_effect=['/','g','a','m','\n',' ']
+        self.assertEqual(ui.choose('Mods',items,state=state),3)
+        self.assertEqual(state['query'],'gam')
+        ui.s.get_wch.side_effect=['\x15',core.curses.KEY_DOWN,' ']
+        self.assertEqual(ui.choose('Mods',items,state=state),2)
+        ui.s.get_wch.side_effect=[core.curses.KEY_LEFT]
+        self.assertIsNone(ui.choose('Mods',items,state=state))
+    def test_multiselect_space_keeps_highlight(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock()
+        records=[{'file_id':1,'category_name':'MAIN','name':'Main'},
+                 {'file_id':2,'category_name':'OPTIONAL','name':'Patch'},
+                 {'file_id':3,'category_name':'OPTIONAL','name':'Extra'}]
+        ui.s.get_wch.side_effect=[core.curses.KEY_DOWN,' ',core.curses.KEY_DOWN,' ','\n']
+        self.assertEqual(ui.select_nexus_files(7,records),records)
+    def test_confirmation_single_screen(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock()
+        ui.s.getch.side_effect=[32]
+        self.assertFalse(ui.confirm('Remove?','Details'))
+        ui.s.getch.side_effect=[core.curses.KEY_RIGHT,32]
+        self.assertTrue(ui.confirm('Install?','Details'))
+        ui.s.getch.side_effect=[ord('y')]
+        self.assertTrue(ui.confirm('Install?','Details'))
+        ui.s.getch.side_effect=[27]
+        self.assertFalse(ui.confirm('Install?','Details'))
+    def test_main_menu_opens_single_profile_directly(self):
+        ui=object.__new__(core.UI); ui.choose=Mock(); ui.profile_menu=Mock()
+        root=Path('/tmp/viva'); profile=root/'profiles/Default'
+        records={str(root):{'game':'newvegas','data':'/tmp/Data'}}
+        ui.choose.side_effect=[('instance',str(root)),'exit']
+        with patch.object(settings,'load',return_value=records), patch.object(core,'profiles',return_value=[profile]), patch.object(core,'GAME',None), patch.object(core,'DOMAIN','newvegas'):
+            ui.run()
+        ui.profile_menu.assert_called_once_with(root,profile)
+        self.assertEqual(ui.choose.call_count,2)
+
+    def test_terminal_color_roles(self):
+        ui=object.__new__(core.UI)
+        self.assertEqual(ui.item_role('[ON] Test mod'),'success')
+        self.assertEqual(ui.item_role('[off] Test mod'),'muted')
+        self.assertEqual(ui.item_role('[x] MAIN | File'),'success')
+        self.assertEqual(ui.item_role('Remove mod from instance'),'warning')
+        self.assertEqual(ui.result_role('Mod 42: download failed (HTTP 401)'),'error')
+        self.assertEqual(ui.result_role('Example.zip: installed and enabled'),'success')
+        self.assertEqual(ui.result_role('Example.zip: installation skipped'),'warning')
+        ui.palette={'success':256}
+        self.assertEqual(ui.style('success',core.curses.A_BOLD),256|core.curses.A_BOLD)
+        self.assertEqual(ui.style('error',core.curses.A_REVERSE),core.curses.A_REVERSE)
+    def test_terminal_palette_fallback(self):
+        with patch.dict(os.environ,{'NO_COLOR':'1'}), patch.object(core.curses,'has_colors') as has_colors:
+            self.assertEqual(core.UI.init_palette(),{})
+            has_colors.assert_not_called()
+        with patch.dict(os.environ,{},clear=True), patch.object(core.curses,'has_colors',return_value=False):
+            self.assertEqual(core.UI.init_palette(),{})
+        with patch.dict(os.environ,{},clear=True), patch.object(core.curses,'has_colors',return_value=True), \
+             patch.object(core.curses,'start_color'), patch.object(core.curses,'use_default_colors',side_effect=core.curses.error):
+            self.assertEqual(core.UI.init_palette(),{})
+        with patch.dict(os.environ,{},clear=True), patch.object(core.curses,'has_colors',return_value=True), \
+             patch.object(core.curses,'start_color'), patch.object(core.curses,'use_default_colors'), \
+             patch.object(core.curses,'COLORS',8,create=True), patch.object(core.curses,'COLOR_PAIRS',8,create=True), \
+             patch.object(core.curses,'init_pair') as init, patch.object(core.curses,'color_pair',side_effect=lambda n:n*256):
+            palette=core.UI.init_palette()
+            self.assertEqual(palette['accent'],256)
+            self.assertEqual(palette['success'],512)
+            self.assertEqual(palette['error'],1024)
+            init.assert_any_call(2,core.curses.COLOR_GREEN,-1)
+
+    def test_remember_profile_per_instance(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            root=base/'viva'; other=base/'ttw'
+            def make_profile(instance,name):
+                p=instance/'profiles'/name
+                p.mkdir(parents=True)
+                for n in ('modlist.txt','plugins.txt','loadorder.txt'): (p/n).touch()
+                return p
+            first=make_profile(root,'Default')
+            last=make_profile(root,'Viva New Vegas Extended')
+            outside=make_profile(other,'Default')
+            with patch.object(settings,'CONFIG',base/'config'):
+                settings.write_private(settings.CONFIG/'instances.json',json.dumps({
+                    str(root):{'game':'newvegas','data':'/game/Data'},
+                    str(other):{'game':'ttw','data':'/game/Data'}
+                }).encode())
+                settings.remember_profile(root,last)
+                settings.remember_profile(root,outside)
+                record=settings.load()[str(root)]
+                self.assertEqual(record['last_profile'],last.name)
+                self.assertNotIn('last_profile',settings.load()[str(other)])
+                self.assertEqual(settings.preferred_profiles([first,last],record['last_profile']),[last,first])
+                self.assertEqual(settings.preferred_profiles([first],record['last_profile']),[first])
+                self.assertEqual(settings.preferred_profiles([first,last]),[first,last])
+
+    def test_move_mode_preview_and_cancel(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock()
+        order=['Alpha','Beta','Gamma']
+        ui.s.getch.side_effect=[core.curses.KEY_UP,ord('m')]
+        self.assertEqual(ui.move_order('Move',order,'Beta'),['Beta','Alpha','Gamma'])
+        ui.s.getch.side_effect=[core.curses.KEY_DOWN,27]
+        self.assertIsNone(ui.move_order('Move',order,'Beta'))
+        self.assertEqual(order,['Alpha','Beta','Gamma'])
+    def test_mod_action_hotkeys(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock(); state={}
+        keys={ord('m'):'@move',ord('d'):'@disable',ord('U'):'@remove'}
+        items=[('[ON] Alpha','Alpha'),('[ON] Beta','Beta')]
+        ui.s.get_wch.side_effect=[core.curses.KEY_DOWN,'m']
+        self.assertEqual(ui.choose('Mods',items,state=state,space_action=True,shortcuts=keys),('@move','Beta'))
+        ui.s.get_wch.side_effect=['d']
+        self.assertEqual(ui.choose('Mods',items,state=state,space_action=True,shortcuts=keys),('@disable','Beta'))
+        ui.s.get_wch.side_effect=['U']
+        self.assertEqual(ui.choose('Mods',items,state=state,space_action=True,shortcuts=keys),('@remove','Beta'))
+
+    def test_tab_switch_preserves_filter_and_focus(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock()
+        mods=[('Casino first','a'),('Casino second','b'),('Other','c')]
+        mod_state={}; plugin_state={}
+        ui.s.get_wch.side_effect=['/','C','a','s', '\n',core.curses.KEY_DOWN,'\t']
+        self.assertEqual(ui.choose('Mods',mods,state=mod_state,tab='Mods'),'@tab')
+        self.assertEqual(mod_state['query'],'Cas')
+        self.assertEqual(mod_state['value'],'b')
+        ui.s.get_wch.side_effect=['\t']
+        self.assertEqual(ui.choose('Plugins',[('First.esp','p')],state=plugin_state,tab='Plugins'),'@tab')
+        self.assertEqual(plugin_state['value'],'p')
+        ui.s.get_wch.side_effect=['\n']
+        self.assertEqual(ui.choose('Mods',mods,state=mod_state,tab='Mods'),'b')
+    def test_tab_switch_with_no_matches(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock(); state={'query':'missing','value':'a'}
+        ui.s.get_wch.side_effect=['\t']
+        self.assertEqual(ui.choose('Mods',[('Alpha','a')],state=state,tab='Mods'),'@tab')
+        self.assertEqual(state['query'],'missing')
+        self.assertNotIn('value',state)
+    def test_combined_manager_reuses_tab_state(self):
+        ui=object.__new__(core.UI)
+        root=Path('/tmp/instance'); profile=root/'profiles/Default'
+        ui.mod_menu=Mock(side_effect=['@tab',None])
+        ui.plugin_menu=Mock(return_value='@tab')
+        ui.manage(root,profile)
+        first=ui.mod_menu.call_args_list[0].args[2]
+        second=ui.mod_menu.call_args_list[1].args[2]
+        self.assertIs(first,second)
+        self.assertIsNot(first,ui.plugin_menu.call_args.args[2])
+        self.assertEqual(ui.mod_menu.call_count,2)
+        self.assertEqual(ui.plugin_menu.call_count,1)

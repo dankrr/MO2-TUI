@@ -1,5 +1,6 @@
 import tempfile, struct, zipfile, unittest
 from pathlib import Path
+from unittest.mock import patch
 from mo2_tui import core as m
 
 def make_plugin(p,masters=(),flag=0):
@@ -34,3 +35,59 @@ class CoreTests(unittest.TestCase):
             try: m.extract(z,st); raise AssertionError('should refuse')
             except m.Problem: print('unsafe archive refused')
             print('PASS')
+
+
+    def test_mo2_mod_priority_reorder_and_undo(self):
+        with tempfile.TemporaryDirectory() as t, patch.object(m,'require_closed'):
+            root=Path(t); p=root/'profiles/Default'; p.mkdir(parents=True)
+            for name in ('Alpha','Beta','Section_separator','Unlisted'):
+                (root/'mods'/name).mkdir(parents=True)
+            old=b'\xef\xbb\xbf# modlist\r\n+Beta\r\n-Section_separator\r\n-Alpha\r\n'
+            (p/'modlist.txt').write_bytes(old)
+            (p/'plugins.txt').write_text('# plugins\n')
+            (p/'loadorder.txt').write_text('# loadorder\n')
+            before=m.priority_entries(m.read(p/'modlist.txt'))
+            self.assertEqual(before,[('Alpha','-'),('Section_separator','-'),('Beta','+')])
+            self.assertEqual([name for _,name,_ in m.priority_rows(root,m.read(p/'modlist.txt'))],
+                             ['Alpha','Section_separator','Beta','Unlisted'])
+            m.reorder_mods(root,p,before,['Beta','Alpha','Section_separator'])
+            self.assertEqual(m.priority_entries(m.read(p/'modlist.txt')),
+                             [('Beta','+'),('Alpha','-'),('Section_separator','-')])
+            self.assertEqual((p/'modlist.txt').read_bytes(),b'\xef\xbb\xbf# modlist\r\n-Section_separator\r\n-Alpha\r\n+Beta\r\n')
+            with self.assertRaises(m.Problem):
+                m.reorder_mods(root,p,before,['Alpha','Beta','Section_separator'])
+            m.rollback(root)
+            self.assertEqual((p/'modlist.txt').read_bytes(),old)
+    def test_plugin_load_order_reorder_and_dependency_guard(self):
+        with tempfile.TemporaryDirectory() as t, patch.object(m,'require_closed'):
+            root=Path(t); p=root/'profiles/Default'; p.mkdir(parents=True)
+            data=root/'Data'; data.mkdir(); (root/'mods').mkdir()
+            make_plugin(data/'FalloutNV.esm',flag=1)
+            make_plugin(data/'First.esp',['FalloutNV.esm'])
+            make_plugin(data/'Dependent.esp',['First.esp'])
+            make_plugin(data/'Independent.esp',['FalloutNV.esm'])
+            make_plugin(data/'Disabled.esp')
+            make_plugin(data/'Extra.esm',['FalloutNV.esm'],flag=1)
+            order=['FalloutNV.esm','Extra.esm','First.esp','Dependent.esp','Independent.esp']
+            (p/'modlist.txt').write_text('# mods\n')
+            original_plugins='# plugins\n'+'\n'.join('*'+n for n in order[:3])+'\nDisabled.esp\n'+'\n'.join('*'+n for n in order[3:])+'\n'
+            original_load='# order\n'+'\n'.join(order[:3])+'\nDisabled.esp\n'+'\n'.join(order[3:])+'\n'
+            (p/'plugins.txt').write_text(original_plugins)
+            (p/'loadorder.txt').write_text(original_load)
+            with patch.object(m,'GAME',data):
+                self.assertEqual(m.active_plugin_order(m.load_profile(p)),order)
+                with self.assertRaises(m.Problem):
+                    m.reorder_plugins(root,p,order,[order[0],order[1],order[3],order[2],order[4]])
+                with self.assertRaises(m.Problem):
+                    m.reorder_plugins(root,p,order,[order[0],order[2],order[1],order[3],order[4]])
+                with self.assertRaises(m.Problem):
+                    m.reorder_plugins(root,p,order,[order[1],order[0],*order[2:]])
+                new=order[:3]+[order[4],order[3]]
+                m.reorder_plugins(root,p,order,new)
+                self.assertEqual(m.active_plugin_order(m.load_profile(p)),new)
+                self.assertEqual(m.active(m.read(p/'plugins.txt')),new)
+                self.assertEqual(m.read(p/'loadorder.txt')[4],'Disabled.esp')
+                self.assertEqual(m.read(p/'plugins.txt')[4],'Disabled.esp')
+                m.rollback(root)
+                self.assertEqual((p/'plugins.txt').read_text(),original_plugins)
+                self.assertEqual((p/'loadorder.txt').read_text(),original_load)
