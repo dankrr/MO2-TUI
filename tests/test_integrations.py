@@ -426,3 +426,30 @@ class IntegrationTests(unittest.TestCase):
             register.assert_not_called()
         ui.choose.assert_not_called()
         ui.game_data_menu.assert_not_called()
+
+
+    def test_downloads_newest_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); downloads=root/'downloads'; downloads.mkdir()
+            for name,mtime in [('a-old.zip',100),('z-new.7z',300),('b-middle.rar',200),('z-new.7z.meta',400)]:
+                path=downloads/name; path.touch(); os.utime(path,(mtime,mtime))
+            self.assertEqual([p.name for p in core.archives(root)],['z-new.7z','b-middle.rar','a-old.zip'])
+
+    def test_downloads_focus_new_archive_and_keep_unchanged_cursor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); downloads=root/'downloads'; downloads.mkdir()
+            old=downloads/'old.zip'; old.touch(); os.utime(old,(100,100))
+            cursor={'value':old.name,'query':'old','at':0,'top':0,'newest_archive':[old.name,old.stat().st_mtime_ns]}
+            ui=object.__new__(core.UI); ui.choose=Mock(return_value=None)
+            profile=root/'profiles/Default'
+            ui.download_menu(root,profile,cursor)
+            self.assertEqual(cursor['query'],'old')
+            def add_archive(*args):
+                new=downloads/'new.zip'; new.touch(); os.utime(new,(200,200))
+            ui.download=Mock(side_effect=add_archive)
+            ui.choose=Mock(side_effect=['@new',None])
+            ui.download_menu(root,profile,cursor)
+            self.assertEqual(cursor['value'],'new.zip')
+            self.assertEqual(cursor['query'],'')
+            self.assertEqual(cursor['top'],0)
+            self.assertEqual(ui.choose.call_args.args[1][0][1],'new.zip')
