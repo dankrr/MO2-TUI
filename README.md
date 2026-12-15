@@ -79,11 +79,13 @@ You can also install archives you've already downloaded. Downloads are sorted ne
 
 ## Add your MO2 instance to Steam
 
-Close Steam completely, open your instance and profile, and choose **Create Steam library entry**. Select your Steam account, then enter a name for the shortcut or press Enter to use the instance folder name. MO2-TUI finds `ModOrganizer.exe` inside the instance and adds it as a regular non-Steam game.
+Open your instance and profile and choose **Create Steam library entry**. Enter a name, or press Enter to use the instance folder name. MO2-TUI finds `ModOrganizer.exe` and prepares a regular non-Steam shortcut.
 
-Restart Steam, open the shortcut's Properties > Compatibility, and select the Proton version that works with your MO2 setup. If your setup requires a particular Proton prefix, configure that before launching. The shortcut opens MO2; it does not force a specific MO2 profile.
+If native Steam is running, MO2-TUI sends an import request to Steam itself using its local add-non-Steam-game URL handler. No Decky, debugging port or Steam restart is required for this method. A small local desktop entry supplies the name and executable path. Check the library after sending the request: Steam does not return a creation confirmation or AppID, and live imports are experimental. Do not retry blindly. The currently signed-in account is used.
 
-If the instance has no `ModOrganizer.exe`, you can enter the path to it or to an existing Linux launcher manually. Existing Steam shortcuts are backed up.
+If Steam is closed, choose your account and create the shortcut using the backed-up offline shortcut file instead. Flatpak-only Steam is not supported by the live method yet.
+
+In Steam, open the new entry's Properties > Compatibility and select the Proton version that works with your MO2 setup. If needed, configure its existing prefix before launching. MO2 opens its own configured profile.
 
 ## A few things to know
 
@@ -92,7 +94,6 @@ MO2-TUI is still experimental. It works alongside MO2 rather than replacing ever
 - FOMOD, complex installers, automatic mod updates, LOOT and full conflict detection are not supported yet. Use MO2 for those tasks.
 - Batch changes can partially succeed. Each successful mod change has its own backup.
 - Keep launching games through your existing MO2 setup. For original Oblivion, MO2 must apply the saved plugin load order to file timestamps before play.
-- Steam shortcut creation requires Steam to be fully closed.
 
 ## Development
 
