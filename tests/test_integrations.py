@@ -502,8 +502,53 @@ class IntegrationTests(unittest.TestCase):
                 ui.steam_menu(root,profile)
                 create.assert_not_called()
 
-    def test_steam_shortcut_requires_closed_steam_before_prompts(self):
-        ui=object.__new__(core.UI); ui.choose=Mock()
-        with patch.object(steam,'steam_closed',side_effect=ValueError('Exit Steam')):
-            with self.assertRaises(ValueError): ui.steam_menu()
-        ui.choose.assert_not_called()
+    def test_live_steam_shortcut_uses_current_account(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/'lstseed'; root.mkdir()
+            exe=root/'ModOrganizer.exe'; exe.write_bytes(b'MZ')
+            ui=object.__new__(core.UI); ui.choose=Mock(); ui.ask=Mock(return_value='')
+            ui.confirm=Mock(return_value=True); ui.message=Mock()
+            with patch.object(steam,'steam_running',return_value=True), \
+                 patch.object(steam,'create_live',return_value=Path('/import.desktop')) as live, \
+                 patch.object(steam,'create') as offline:
+                ui.steam_menu(root,root/'profiles/Extended')
+                live.assert_called_once_with('lstseed',str(exe))
+                ui.choose.assert_not_called()
+                offline.assert_not_called()
+                self.assertIn('Check your library',ui.message.call_args.args[1])
+
+    def test_live_import_descriptor_and_native_url(self):
+        from urllib.parse import unquote
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); instance=root/'Last Seed'; instance.mkdir()
+            exe=instance/'ModOrganizer.exe'; exe.write_bytes(b'MZ')
+            with patch.dict(os.environ,{'XDG_DATA_HOME':str(root/'data')}), \
+                 patch.object(steam,'steam_running',return_value=True), \
+                 patch.object(steam.os,'geteuid',return_value=1000), \
+                 patch.object(steam.shutil,'which',return_value='/usr/bin/steam'), \
+                 patch.object(steam,'prepare_import_marker'), \
+                 patch.object(steam.subprocess,'run') as run:
+                descriptor=steam.create_live('Last Seed',exe,roots=[])
+                body=descriptor.read_text()
+                self.assertIn('Name=Last Seed\n',body)
+                self.assertIn('Exec="'+str(exe)+'"\n',body)
+                self.assertIn('Path='+str(instance)+'\n',body)
+                command=run.call_args.args[0]
+                self.assertEqual(command[0],'/usr/bin/steam')
+                self.assertEqual(unquote(command[1].split('addnonsteamgame/',1)[1]),str(descriptor))
+                self.assertFalse(run.call_args.kwargs.get('shell',False))
+
+    def test_live_import_refuses_saved_duplicate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); instance=root/'lstseed'; instance.mkdir()
+            exe=instance/'ModOrganizer.exe'; exe.write_bytes(b'MZ')
+            config=root/'userdata/123/config'; config.mkdir(parents=True)
+            with patch.object(steam,'steam_closed'):
+                steam.create(config/'shortcuts.vdf','Last Seed',exe)
+            with patch.object(steam,'steam_running',return_value=True), \
+                 patch.object(steam.os,'geteuid',return_value=1000), \
+                 patch.object(steam.shutil,'which',return_value='/usr/bin/steam'), \
+                 patch.object(steam.subprocess,'run') as run:
+                with self.assertRaises(ValueError):
+                    steam.create_live('Last Seed',exe,roots=[root])
+                run.assert_not_called()
