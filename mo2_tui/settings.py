@@ -4,7 +4,7 @@ from pathlib import Path
 
 HOME = Path.home()
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', HOME/'.config'))/'mo2-tui'
-GAMES = {'newvegas': ('Fallout: New Vegas', 22380, 'FalloutNV.esm'), 'fallout3': ('Fallout 3', 22300, 'Fallout3.esm'), 'ttw': ('Tale of Two Wastelands', 22380, 'FalloutNV.esm')}
+GAMES = {'newvegas': ('Fallout: New Vegas', 22380, 'FalloutNV.esm'), 'fallout3': ('Fallout 3', 22300, 'Fallout3.esm'), 'ttw': ('Tale of Two Wastelands', 22380, 'FalloutNV.esm'), 'oblivion': ('The Elder Scrolls IV: Oblivion (Classic)', 22330, 'Oblivion.esm')}
 
 def write_private(path, data):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -128,7 +128,7 @@ def steam_libraries(roots=None):
 def steam_game_data(game,roots=None):
     """Find installed game Data directories without writing any Steam files."""
     if game not in GAMES: raise ValueError('Unsupported game')
-    ids=(22300,22370) if game=='fallout3' else (22380,)
+    ids=(22300,22370) if game=='fallout3' else (GAMES[game][1],)
     master=GAMES[game][2]
     results=[]
     for library in steam_libraries(roots):
