@@ -392,10 +392,12 @@ def extract(archive,stage):
         for n in listing.splitlines(): safe_member(n)
         subprocess.run([tar,'--no-same-owner','--no-same-permissions','-xf',str(archive),'-C',str(stage)],check=True,capture_output=True)
     for p in stage.rglob('*'):
+        if DOMAIN=='oblivion' and p.is_file() and (p.name.casefold() in ('oblivion.exe','oblivionlauncher.exe','obse_loader.exe','xobse_loader.exe','obse_steam_loader.dll') or re.fullmatch(r'(?:x?obse)_1_2_\d+\.dll',p.name.casefold())):
+            raise Problem('Game-root executable or script extender detected. Install it using MO2/root tools, not as a Data mod.')
         if p.is_symlink() or not (p.is_file() or p.is_dir()) or (p.is_file() and p.stat().st_nlink>1): raise Problem('Archive contains link or special file')
         if p.name.casefold()=='fomod': raise Problem('FOMOD detected. Install with MO2 GUI to choose options.')
     # Refuse ambiguous multi-option archives. Support Data wrapper and single nested folder.
-    markers={'meshes','textures','sound','music','nvse','config','keywords','menus','scripts','interface','mcm','video','shaders','strings','lsdata','obse','distantlod','menus','trees','shaders','fonts','ini','docs'}
+    markers={'meshes','textures','sound','music','nvse','config','keywords','menus','scripts','interface','mcm','video','shaders','strings','lsdata','obse','distantlod','trees','fonts'}
     base=stage
     while True:
         children=list(base.iterdir()); dirs=[p for p in children if p.is_dir()]
