@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fallout-mo2-tui"
 version = "0.2.0"
-description = "Unofficial Linux terminal companion for Fallout MO2 instances"
+description = "Unofficial Linux terminal companion for Fallout and Oblivion MO2 instances"
 requires-python = ">=3.10"
 license = {text = "MIT"}
 [project.scripts]

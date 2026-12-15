@@ -25,7 +25,7 @@ def files(domain, mod): return api(f'/games/{domain}/mods/{int(mod)}/files.json'
 
 def parse_batch(value,domain):
     """Return ordered, deduplicated (mod ID, optional file ID) requests."""
-    if domain not in ('newvegas','fallout3'): raise ValueError('Unsupported Nexus game')
+    if domain not in ('newvegas','fallout3','oblivion'): raise ValueError('Unsupported Nexus game')
     result=[]
     for token in re.split(r'[\s,;]+',value.strip()):
         if not token: continue

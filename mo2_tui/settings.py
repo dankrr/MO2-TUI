@@ -4,7 +4,7 @@ from pathlib import Path
 
 HOME = Path.home()
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', HOME/'.config'))/'mo2-tui'
-GAMES = {'newvegas': ('Fallout: New Vegas', 22380, 'FalloutNV.esm'), 'fallout3': ('Fallout 3', 22300, 'Fallout3.esm'), 'ttw': ('Tale of Two Wastelands', 22380, 'FalloutNV.esm')}
+GAMES = {'newvegas': ('Fallout: New Vegas', 22380, 'FalloutNV.esm'), 'fallout3': ('Fallout 3', 22300, 'Fallout3.esm'), 'ttw': ('Tale of Two Wastelands', 22380, 'FalloutNV.esm'), 'oblivion': ('The Elder Scrolls IV: Oblivion (Classic)', 22330, 'Oblivion.esm')}
 
 def write_private(path, data):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -49,10 +49,30 @@ def preferred_profiles(available, last_profile=None):
 def unregister(root):
     records=load(); records.pop(str(root),None); write_private(CONFIG/'instances.json',json.dumps(records,indent=2).encode())
 
+def directory_children(path,show_hidden=False):
+    """List accessible directory entries, without recursively scanning their contents."""
+    result=[]
+    for child in Path(path).iterdir():
+        if not show_hidden and child.name.startswith('.'): continue
+        try:
+            if child.is_dir(): result.append(child)
+        except OSError: continue
+    return sorted(result,key=lambda p:(p.name.casefold(),p.name))
+
+def is_mo2_directory(path):
+    """Identify supported portable-style MO2 instances without writing to them."""
+    root=Path(path)
+    try:
+        return (root/'mods').is_dir() and (root/'profiles').is_dir() and any(
+            p.is_dir() and all((p/n).is_file() for n in ('modlist.txt','plugins.txt','loadorder.txt'))
+            for p in (root/'profiles').iterdir())
+    except OSError:
+        return False
+
 def discover(base):
     base=Path(base).expanduser(); candidates=[base]
     if base.is_dir(): candidates.extend(base.iterdir())
-    return sorted(p for p in candidates if (p/'mods').is_dir() and (p/'profiles').is_dir())
+    return sorted(p for p in candidates if is_mo2_directory(p))
 
 def steam_roots():
     xdg=Path(os.environ.get('XDG_DATA_HOME', HOME/'.local/share'))
@@ -128,7 +148,7 @@ def steam_libraries(roots=None):
 def steam_game_data(game,roots=None):
     """Find installed game Data directories without writing any Steam files."""
     if game not in GAMES: raise ValueError('Unsupported game')
-    ids=(22300,22370) if game=='fallout3' else (22380,)
+    ids=(22300,22370) if game=='fallout3' else (GAMES[game][1],)
     master=GAMES[game][2]
     results=[]
     for library in steam_libraries(roots):

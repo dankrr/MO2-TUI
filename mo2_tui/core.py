@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MO2 terminal interface and profile operations for Fallout 3 / New Vegas / TTW."""
+"""MO2 terminal interface and profile operations for Fallout 3 / New Vegas / TTW / Oblivion."""
 import time, curses, os, sys, re, shutil, subprocess, tempfile, zipfile, struct, json, hashlib, stat, urllib.request, urllib.error
 from pathlib import Path, PurePosixPath
 from datetime import datetime
@@ -62,9 +62,11 @@ def index(root, ml, extra=None):
     return out
 
 def header(p):
+    # Classic TES4 has a 20-byte record header; FO3/FNV use 24 bytes.
+    header_size=20 if DOMAIN=='oblivion' else 24
     with p.open('rb') as f:
-        h=f.read(24)
-        if len(h)!=24 or h[:4]!=b'TES4': raise Problem(f'Invalid TES4 plugin: {p.name}')
+        h=f.read(header_size)
+        if len(h)!=header_size or h[:4]!=b'TES4': raise Problem(f'Invalid TES4 plugin: {p.name}')
         length,flags=struct.unpack_from('<II',h,4)
         if length>16*1024*1024: raise Problem(f'Unexpected header size: {p.name}')
         data=f.read(length)
@@ -140,13 +142,13 @@ def require_closed():
         try:
             if p.stat().st_uid!=os.getuid(): continue
             comm=(p/'comm').read_text().strip().lower()
-            if comm in ('falloutnv.exe','falloutnvlaunc','modorganizer.ex','modorganizer.exe','nvse_loader.exe','fallout3.exe','falloutlauncher','falloutlauncher.exe','fose_loader.exe','fallout3ng.exe','nvforever'):
-                raise Problem('Close Fallout and Mod Organizer 2 before changing profiles.')
+            if comm in ('falloutnv.exe','falloutnvlaunc','modorganizer.ex','modorganizer.exe','nvse_loader.exe','fallout3.exe','falloutlauncher','falloutlauncher.exe','fose_loader.exe','fallout3ng.exe','nvforever','oblivion.exe','oblivionlaunche','oblivionlauncher.exe','obse_loader.exe','xobse_loader.exe'):
+                raise Problem('Close the game and Mod Organizer 2 before changing profiles.')
             args=(p/'cmdline').read_bytes().split(b'\0')
             for arg in args[:4]:
                 s=arg.decode(errors='replace').replace('\\','/').split('/')[-1].lower()
-                if s in ('falloutnv.exe','falloutnvlauncher.exe','modorganizer.exe','nvse_loader.exe','fallout3.exe','falloutlauncher.exe','fose_loader.exe'):
-                    raise Problem('Close Fallout and Mod Organizer 2 before changing profiles.')
+                if s in ('falloutnv.exe','falloutnvlauncher.exe','modorganizer.exe','nvse_loader.exe','fallout3.exe','falloutlauncher.exe','fose_loader.exe','oblivion.exe','oblivionlauncher.exe','obse_loader.exe','xobse_loader.exe'):
+                    raise Problem('Close the game and Mod Organizer 2 before changing profiles.')
         except (FileNotFoundError,PermissionError,ProcessLookupError): pass
 
 def transaction(root, changes, moves=(), action='change'):
@@ -327,7 +329,7 @@ def reorder_plugins(root,p,before,ordered):
     if len(ordered)!=len(current) or set(ordered)!=set(current):
         raise Problem('Invalid plugin load order.')
     if ordered==current: return 'No changes needed.'
-    base={'falloutnv.esm','fallout3.esm'}
+    base={'falloutnv.esm','fallout3.esm','oblivion.esm'}
     if any(x.casefold() in base and ordered.index(x)!=current.index(x) for x in current):
         raise Problem('The base game master cannot be moved.')
     ix=index(root,old['modlist.txt'])
@@ -390,10 +392,12 @@ def extract(archive,stage):
         for n in listing.splitlines(): safe_member(n)
         subprocess.run([tar,'--no-same-owner','--no-same-permissions','-xf',str(archive),'-C',str(stage)],check=True,capture_output=True)
     for p in stage.rglob('*'):
+        if DOMAIN=='oblivion' and p.is_file() and (p.name.casefold() in ('oblivion.exe','oblivionlauncher.exe','obse_loader.exe','xobse_loader.exe','obse_steam_loader.dll') or re.fullmatch(r'(?:x?obse)_1_2_\d+\.dll',p.name.casefold())):
+            raise Problem('Game-root executable or script extender detected. Install it using MO2/root tools, not as a Data mod.')
         if p.is_symlink() or not (p.is_file() or p.is_dir()) or (p.is_file() and p.stat().st_nlink>1): raise Problem('Archive contains link or special file')
         if p.name.casefold()=='fomod': raise Problem('FOMOD detected. Install with MO2 GUI to choose options.')
     # Refuse ambiguous multi-option archives. Support Data wrapper and single nested folder.
-    markers={'meshes','textures','sound','music','nvse','config','keywords','menus','scripts','interface','mcm','video','shaders','strings','lsdata'}
+    markers={'meshes','textures','sound','music','nvse','config','keywords','menus','scripts','interface','mcm','video','shaders','strings','lsdata','obse','distantlod','trees','fonts'}
     base=stage
     while True:
         children=list(base.iterdir()); dirs=[p for p in children if p.is_dir()]
@@ -457,11 +461,11 @@ class UI:
             except curses.error: pass
     def frame(self,title,sub=''):
         self.s.erase()
-        self.line(0,1,' MO2 TUI | Fallout 3 / New Vegas / TTW ',self.style('accent',curses.A_BOLD))
+        self.line(0,1,' MO2 TUI | Fallout & Oblivion ',self.style('accent',curses.A_BOLD))
         role='error' if any(word in title.casefold() for word in ('failed','refused')) else 'accent'
         self.line(1,1,title,self.style(role,curses.A_BOLD))
         self.line(2,1,sub,self.style('detail'))
-    def choose(self,title,items,sub='',search=True,state=None,multi=False,space_action=False,shortcuts=None,tab=None,hidden=None,global_shortcuts=None):
+    def choose(self,title,items,sub='',search=True,state=None,multi=False,space_action=False,shortcuts=None,tab=None,hidden=None,global_shortcuts=None,directory=False):
         # Caller-owned state keeps the highlighted item and filter across actions.
         state={} if state is None else state
         query=state.get('query','') if search else ''
@@ -505,6 +509,7 @@ class UI:
                 for i in range(rows): self.line(4+extra+i,w-2,'┃' if start<=i<start+thumb else '│',self.style('accent') if start<=i<start+thumb else curses.A_DIM)
             if editing:
                 hint='Type to filter | Enter: done | Esc: cancel typing | Ctrl+U: clear'
+            elif directory: hint='Enter: open | Space: select | Esc: cancel'
             elif multi: hint='Space: toggle | Enter: apply | Esc: cancel'
             elif tab=='Mods': hint='M: move D: off U: uninstall A: enable X: mark I: info'
             elif tab=='Downloads': hint='N: Nexus queue | Enter: install | Esc: back'
@@ -512,7 +517,8 @@ class UI:
             elif space_action: hint='Space: enable/disable | Enter: actions | Esc/Left: back'
             else: hint='Space/Enter/Right: open | Esc/Left: back'
             self.line(h-3,1,hint,self.style('accent'))
-            self.line(h-2,1,('Tab: switch | ' if tab else '')+('Space: toggle | C: clear marks | /: search' if tab=='Mods' else '↑↓: move | /: search | Esc: back') if tab else '↑↓: move | PgUp/PgDn: scroll'+(' | /: search | Ctrl+U: clear' if search else ''),curses.A_DIM)
+            if directory: self.line(h-2,1,'↑↓: move | Left: parent | H: hidden folders',curses.A_DIM)
+            else: self.line(h-2,1,('Tab: switch | ' if tab else '')+('Space: toggle | C: clear marks | /: search' if tab=='Mods' else '↑↓: move | /: search | Esc: back') if tab else '↑↓: move | PgUp/PgDn: scroll'+(' | /: search | Ctrl+U: clear' if search else ''),curses.A_DIM)
             notice=getattr(self,'notice',None)
             if notice: self.line(h-1,1,notice,self.style('success',curses.A_BOLD))
             self.s.refresh(); raw=self.s.get_wch()
@@ -549,6 +555,7 @@ class UI:
                     at+= {curses.KEY_UP:-1,curses.KEY_DOWN:1,curses.KEY_PPAGE:-rows,curses.KEY_NPAGE:rows}[key]
                 elif isinstance(raw,str) and raw.isprintable(): query+=raw; at=top=0
                 continue
+            if directory and key==curses.KEY_LEFT: return '@parent'
             if key in (27,curses.KEY_LEFT):
                 state.update(query=query,at=at,top=top)
                 if visible: state['value']=visible[at][1]
@@ -798,13 +805,13 @@ class UI:
         while True:
             order=active_plugin_order(load_profile(p))
             chosen=self.choose('Active plugin load order',[(f'{i:02X}  {name}',name) for i,name in enumerate(order)],
-                               f'{root.name} | {p.name} | active plugins',state=cursor,shortcuts={ord('m'):'@move',ord('M'):'@move'},tab='Plugins')
+                               f'{root.name} | {p.name} | '+('MO2 applies timestamps at launch' if DOMAIN=='oblivion' else 'active plugins'),state=cursor,shortcuts={ord('m'):'@move',ord('M'):'@move'},tab='Plugins')
             if chosen is None: return
             if isinstance(chosen,str) and chosen.startswith(('@tab','@backtab')): return chosen
             try:
                 if isinstance(chosen,tuple):
                     name=chosen[1]
-                    if name.casefold() in ('falloutnv.esm','fallout3.esm'): raise Problem('The base game master cannot be moved.')
+                    if name.casefold() in ('falloutnv.esm','fallout3.esm','oblivion.esm'): raise Problem('The base game master cannot be moved.')
                     moved=self.move_order('Move plugin',order,name)
                     if moved is not None and moved!=order:
                         reorder_plugins(root,p,order,moved); self.notice='Plugin load order saved.'
@@ -1019,10 +1026,69 @@ class UI:
             elif key in (5,ord('e'),ord('E')):
                 custom=self.ask('Custom game Data directory (contains base ESM)',path)
                 if custom: return custom
+    def directory_browser(self,discover=False,start=None):
+        """Browse directories only; Space returns exactly one selected path."""
+        current=Path.home() if start is None else Path(start).expanduser()
+        current=current.absolute()
+        show_hidden=False; cursor={}
+        while True:
+            try:
+                children=settings.directory_children(current,show_hidden)
+            except OSError as e:
+                self.message('Cannot open directory',str(e))
+                return None
+            items=[('...  (parent directory)','@parent')] if current.parent!=current else []
+            items.append(('.  (select this directory)','@current'))
+            for child in children:
+                label=child.name+'/'
+                if settings.is_mo2_directory(child): label+='  [MO2]'
+                items.append((label,child))
+            title='Choose directory to discover instances' if discover else 'Choose MO2 instance directory'
+            selected=self.choose(title,items,str(current),search=False,state=cursor,space_action=True,
+                                 directory=True,global_shortcuts={ord('h'):'@hidden',ord('H'):'@hidden'})
+            if selected is None: return None
+            if selected=='@hidden':
+                show_hidden=not show_hidden
+                continue
+            commit=isinstance(selected,tuple) and selected[0]=='@space'
+            target=selected[1] if commit else selected
+            if target=='@parent':
+                if not commit and current.parent!=current:
+                    previous=current; current=current.parent; cursor={'value':previous}
+                continue
+            if target=='@current':
+                if not commit: continue
+                target=current
+            if not isinstance(target,Path): continue
+            if commit:
+                if not target.is_dir():
+                    self.message('Directory unavailable','The selected directory no longer exists.')
+                    continue
+                if not discover and not settings.is_mo2_directory(target):
+                    self.message('Not an MO2 instance','Select a folder containing mods, profiles and a usable MO2 profile.')
+                    continue
+                try: return target.resolve()
+                except (OSError,RuntimeError) as e:
+                    self.message('Cannot select directory',str(e))
+                    continue
+            try:
+                # Check access before leaving the current directory.
+                settings.directory_children(target,show_hidden)
+            except OSError as e:
+                self.message('Cannot open directory',str(e))
+                continue
+            current=target; cursor={}
     def register_menu(self,discover=False):
-        base=self.ask('MO2 data directory or parent directory' if discover else 'Existing MO2 data directory')
-        if not base: return
-        root=self.choose('Discovered instances',[(str(p),p) for p in settings.discover(base)]) if discover else Path(base)
+        base=self.directory_browser(discover=discover)
+        if base is None: return
+        if discover:
+            candidates=settings.discover(base)
+            if not candidates:
+                self.message('No MO2 instances found','Choose a different parent directory.')
+                return
+            root=self.choose('Discovered instances',[(str(p),p) for p in candidates])
+        else:
+            root=base
         if root is None: return
         game=self.choose('Game',[(v[0],k) for k,v in settings.GAMES.items()],search=False)
         if game is None: return
@@ -1092,7 +1158,7 @@ class UI:
 
 def main():
     if len(sys.argv)>1 and sys.argv[1] in ('--help','-h'):
-        print('mo2-tui: interactive Fallout 3 / New Vegas / TTW MO2 companion. Run in a terminal with a TTY.'); return
+        print('mo2-tui: interactive Fallout 3 / New Vegas / TTW / Oblivion MO2 companion. Run in a terminal with a TTY.'); return
     if not sys.stdin.isatty(): sys.exit('Run mo2-tui in a terminal (SSH: ssh -t ...).')
     try: curses.wrapper(lambda s:UI(s).run())
     except KeyboardInterrupt: pass
