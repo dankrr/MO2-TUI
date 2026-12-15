@@ -2,6 +2,21 @@
 import os, struct, zlib, shutil, time, tempfile
 from pathlib import Path
 
+
+def instance_executable(root):
+    """Locate the portable MO2 executable in the selected instance."""
+    root=Path(root).resolve()
+    exact=root/'ModOrganizer.exe'
+    if exact.is_file(): return exact
+    try:
+        for path in sorted(root.iterdir()):
+            if path.name.casefold()=='modorganizer.exe' and path.is_file(): return path
+    except OSError: pass
+    return None
+
+def suggested_name(root):
+    return Path(root).name
+
 def steam_closed():
     for p in Path('/proc').glob('[0-9]*/comm'):
         try:
@@ -34,7 +49,13 @@ def parse(data):
 
 def create(path,name,launcher,args=''):
     steam_closed(); path=Path(path); launcher=Path(launcher).expanduser().resolve()
-    if not launcher.is_file() or not os.access(launcher,os.X_OK) or launcher.suffix.casefold()=='.exe': raise ValueError('Choose an existing executable Linux launcher, not a Windows EXE.')
+    if not launcher.is_file(): raise ValueError('Choose an existing launcher file.')
+    if launcher.suffix.casefold()=='.exe':
+        if launcher.name.casefold()!='modorganizer.exe': raise ValueError('Select ModOrganizer.exe or an executable Linux launcher.')
+        with launcher.open('rb') as f:
+            if f.read(2)!=b'MZ': raise ValueError('ModOrganizer.exe is not a valid Windows executable.')
+    elif not os.access(launcher,os.X_OK):
+        raise ValueError('Linux launcher must be executable.')
     if not name.strip() or any(ord(c)<32 for c in name+args+str(launcher)) or '"' in str(launcher): raise ValueError('Invalid shortcut fields')
     if not path.parent.is_dir(): raise ValueError('Invalid Steam account config directory')
     data=path.read_bytes() if path.exists() else b'\0shortcuts\0\x08\x08'

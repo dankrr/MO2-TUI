@@ -453,3 +453,57 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(cursor['query'],'')
             self.assertEqual(cursor['top'],0)
             self.assertEqual(ui.choose.call_args.args[1][0][1],'new.zip')
+
+
+    def test_steam_instance_executable_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/'lstseed'; root.mkdir()
+            (root/'helper.exe').write_bytes(b'MZ')
+            self.assertIsNone(steam.instance_executable(root))
+            exe=root/'ModOrganizer.exe'; exe.write_bytes(b'MZ')
+            exe.chmod(0o644)
+            self.assertEqual(steam.instance_executable(root),exe)
+            self.assertEqual(steam.suggested_name(root),'lstseed')
+
+    def test_steam_windows_mo2_shortcut(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(steam,'steam_closed'):
+            root=Path(tmp); instance=root/'Last Seed'; instance.mkdir()
+            exe=instance/'ModOrganizer.exe'; exe.write_bytes(b'MZ'); exe.chmod(0o644)
+            vdf=root/'shortcuts.vdf'
+            steam.create(vdf,'Last Seed',exe)
+            entries,_=steam.parse(vdf.read_bytes())
+            entry=entries['0']
+            self.assertEqual(entry['AppName'],'Last Seed')
+            self.assertEqual(entry['Exe'],'"'+str(exe)+'"')
+            self.assertEqual(entry['StartDir'],'"'+str(instance)+'"')
+            self.assertEqual(entry['LaunchOptions'],'')
+            helper=instance/'helper.exe'; helper.write_bytes(b'MZ')
+            with self.assertRaises(ValueError): steam.create(vdf,'Helper',helper)
+            self.assertEqual(len(steam.parse(vdf.read_bytes())[0]),1)
+
+    def test_profile_steam_shortcut_default_custom_name_and_cancel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/'lstseed'; root.mkdir()
+            profile=root/'profiles/Extended'
+            exe=root/'ModOrganizer.exe'; exe.write_bytes(b'MZ')
+            account=Path(tmp)/'Steam/userdata/123/config'; account.mkdir(parents=True)
+            ui=object.__new__(core.UI); ui.choose=Mock(return_value=account/'shortcuts.vdf')
+            ui.ask=Mock(side_effect=['','Last Seed',None]); ui.confirm=Mock(return_value=True); ui.message=Mock()
+            with patch.object(steam,'steam_closed'), patch.object(settings,'steam_roots',return_value=[Path(tmp)/'Steam']), \
+                 patch.object(steam,'create',return_value=(123,Path('/backup'))) as create:
+                ui.steam_menu(root,profile)
+                ui.ask.assert_called_once_with('Steam library name (Enter for lstseed)')
+                create.assert_called_once_with(account/'shortcuts.vdf','lstseed',str(exe),'')
+                self.assertIn('Proton',ui.confirm.call_args.args[1])
+                create.reset_mock()
+                ui.steam_menu(root,profile)
+                create.assert_called_once_with(account/'shortcuts.vdf','Last Seed',str(exe),'')
+                create.reset_mock()
+                ui.steam_menu(root,profile)
+                create.assert_not_called()
+
+    def test_steam_shortcut_requires_closed_steam_before_prompts(self):
+        ui=object.__new__(core.UI); ui.choose=Mock()
+        with patch.object(steam,'steam_closed',side_effect=ValueError('Exit Steam')):
+            with self.assertRaises(ValueError): ui.steam_menu()
+        ui.choose.assert_not_called()
