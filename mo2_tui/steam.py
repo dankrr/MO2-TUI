@@ -3,33 +3,31 @@ import os, struct, zlib, shutil, time, tempfile, re
 from pathlib import Path
 
 
-def launcher_candidates(root,profile,home=None):
-    """Suggest existing executable scripts, never execute or modify them."""
+def launcher_candidates(root,profile):
+    """Suggest executable launcher scripts inside the selected MO2 instance."""
     root=Path(root).resolve(); profile=Path(profile)
-    home=Path.home() if home is None else Path(home)
-    # Search only shallow launcher locations, never installed mods or downloads.
-    locations=[(root,True),(root/'bin',True),(root/'scripts',True),
-               (root.parent,False),(root.parent/'bin',False),(root.parent/'scripts',False),
-               (home/'.local/bin',False),(home/'bin',False)]
     def normalized(name): return re.sub(r'[^a-z0-9]+','-',name.casefold()).strip('-')
     names={normalized(root.name),normalized(profile.name)}-{'','default','mo2','instance','profiles'}
     found={}
-    for directory,local in locations:
-        try: children=sorted(directory.iterdir(),key=lambda p:p.name.casefold())
-        except OSError: continue
+    # Prefer the instance root, with only conventional instance-local subfolders.
+    for rank,directory in enumerate((root,root/'scripts',root/'bin')):
+        try:
+            if not directory.resolve().is_relative_to(root): continue
+            children=sorted(directory.iterdir(),key=lambda p:p.name.casefold())
+        except (OSError,RuntimeError): continue
         for path in children:
             try:
                 if not path.is_file() or not os.access(path,os.X_OK) or path.suffix.casefold()=='.exe': continue
+                real=path.resolve()
+                if not real.is_relative_to(root): continue
                 stem=normalized(path.stem)
                 if re.search(r'(^|-)(uninstall|install|update|setup|remove|download|backup|restore)(-|$)',stem): continue
                 with path.open('rb') as f: prefix=f.read(65536)
                 if not prefix.startswith(b'#!'): continue
                 named=any(re.search(r'(?:^|-)'+re.escape(n)+r'(?:-|$)',stem) for n in names if len(n)>=3)
-                references=str(root).encode() in prefix
                 launchish=bool(re.search(r'(?:^|-)(launch|launcher|start|play|run|mo2|modorganizer2|modorganizer)(?:-|$)',stem))
-                if not (references or (named and launchish) or (local and launchish)): continue
-                score=0 if references else 1 if named and launchish else 2
-                real=path.resolve()
+                if not (named or launchish): continue
+                score=(rank,0 if named else 1)
                 if real not in found or score<found[real]: found[real]=score
             except (OSError,RuntimeError): continue
     return sorted(found,key=lambda p:(found[p],str(p).casefold(),str(p)))
