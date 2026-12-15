@@ -77,6 +77,12 @@ Open the Downloads tab and press **N**, or choose **Batch Nexus download / insta
 
 You can also install archives you've already downloaded. Downloads are sorted newest first, and the newest archive is highlighted when the list changes.
 
+## Add your modded game to Steam
+
+Close Steam completely, then open your instance and profile and choose **Create Steam library entry**. Pick your Steam account and one of the suggested launcher scripts, or enter your own path. The profile name is suggested as the shortcut name; you can change it and add any arguments your launcher needs.
+
+The launcher must already work with your chosen instance and profile. MO2-TUI suggests existing scripts but cannot determine every launcher's profile arguments. It creates a regular non-Steam shortcut and backs up the existing shortcuts. Restart Steam to see the new entry.
+
 ## A few things to know
 
 MO2-TUI is still experimental. It works alongside MO2 rather than replacing every feature. Keep backups of your modlists and saves, and use only trusted mod archives.
