@@ -502,8 +502,56 @@ class IntegrationTests(unittest.TestCase):
                 ui.steam_menu(root,profile)
                 create.assert_not_called()
 
-    def test_steam_shortcut_requires_closed_steam_before_prompts(self):
-        ui=object.__new__(core.UI); ui.choose=Mock()
-        with patch.object(steam,'steam_closed',side_effect=ValueError('Exit Steam')):
-            with self.assertRaises(ValueError): ui.steam_menu()
-        ui.choose.assert_not_called()
+    def test_live_steam_shortcut_uses_current_account(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/'lstseed'; root.mkdir()
+            exe=root/'ModOrganizer.exe'; exe.write_bytes(b'MZ')
+            ui=object.__new__(core.UI); ui.choose=Mock(); ui.ask=Mock(return_value='')
+            ui.confirm=Mock(return_value=True); ui.message=Mock()
+            with patch.object(steam,'steam_running',return_value=True), \
+                 patch.object(steam,'create_live',return_value=3456789012) as live, \
+                 patch.object(steam,'create') as offline:
+                ui.steam_menu(root,root/'profiles/Extended')
+                live.assert_called_once_with('lstseed',str(exe),'')
+                ui.choose.assert_not_called()
+                offline.assert_not_called()
+                self.assertIn('3456789012',ui.message.call_args.args[1])
+
+    def test_live_shortcut_api_confirms_name_and_does_not_retry(self):
+        import sys
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); instance=root/'Last Seed'; instance.mkdir()
+            exe=instance/'ModOrganizer.exe'; exe.write_bytes(b'MZ')
+            transport=Mock()
+            with patch.dict(sys.modules,{'websocket':transport}), \
+                 patch.object(steam,'steam_running',return_value=True), \
+                 patch.object(steam.os,'geteuid',return_value=1000), \
+                 patch.object(steam,'steam_debug_pages',return_value=['ws://127.0.0.1:8080/devtools/page/test']), \
+                 patch.object(steam,'evaluate',side_effect=[True,{'id':3456789012,'name':'Last Seed'}]) as evaluate:
+                self.assertEqual(steam.create_live('Last Seed',exe,roots=[]),3456789012)
+                expression=evaluate.call_args.args[1]
+                for field in ('AddShortcut','SetShortcutName','SetShortcutExe','SetShortcutStartDir','SetShortcutLaunchOptions','display_name'):
+                    self.assertIn(field,expression)
+                self.assertIn(str(exe),expression)
+                self.assertEqual(evaluate.call_count,2)
+                evaluate.reset_mock(side_effect=True)
+                evaluate.side_effect=[True,{'id':3456789012,'error':'Shortcut name was not confirmed'}]
+                with self.assertRaisesRegex(ValueError,'Check your Steam library'):
+                    steam.create_live('Last Seed',exe,roots=[])
+                self.assertEqual(evaluate.call_count,2)
+
+    def test_live_import_refuses_saved_duplicate(self):
+        import sys
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); instance=root/'lstseed'; instance.mkdir()
+            exe=instance/'ModOrganizer.exe'; exe.write_bytes(b'MZ')
+            config=root/'userdata/123/config'; config.mkdir(parents=True)
+            with patch.object(steam,'steam_closed'):
+                steam.create(config/'shortcuts.vdf','Last Seed',exe)
+            with patch.dict(sys.modules,{'websocket':Mock()}), \
+                 patch.object(steam,'steam_running',return_value=True), \
+                 patch.object(steam.os,'geteuid',return_value=1000), \
+                 patch.object(steam,'steam_debug_pages') as pages:
+                with self.assertRaisesRegex(ValueError,'already has this name or target'):
+                    steam.create_live('Last Seed',exe,roots=[root])
+                pages.assert_not_called()

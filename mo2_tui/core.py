@@ -1104,18 +1104,20 @@ class UI:
         data=self.game_data_menu(game)
         if data: self.message('Registered',str(settings.register(root,game,data)))
     def steam_menu(self,root=None,p=None):
-        steam.steam_closed()
-        accounts=[]
-        for r in settings.steam_roots():
-            for directory in sorted((r/'userdata').glob('*/config')):
-                if directory.parent.name.isdigit(): accounts.append((str(directory),directory/'shortcuts.vdf'))
-        custom='@custom'
-        target=self.choose('Steam account config',accounts+[('Enter custom Steam account config directory',custom)])
-        if target is None: return
-        if target==custom:
-            value=self.ask('Steam userdata account config directory')
-            if not value: return
-            target=Path(value).expanduser()/'shortcuts.vdf'
+        live=steam.steam_running()
+        target=None
+        if not live:
+            accounts=[]
+            for r in settings.steam_roots():
+                for directory in sorted((r/'userdata').glob('*/config')):
+                    if directory.parent.name.isdigit(): accounts.append((str(directory),directory/'shortcuts.vdf'))
+            custom='@custom'
+            target=self.choose('Steam account config',accounts+[('Enter custom Steam account config directory',custom)])
+            if target is None: return
+            if target==custom:
+                value=self.ask('Steam userdata account config directory')
+                if not value: return
+                target=Path(value).expanduser()/'shortcuts.vdf'
         default_name=steam.suggested_name(root) if root is not None else ''
         exe=steam.instance_executable(root) if root is not None else None
         if exe is not None:
@@ -1134,9 +1136,13 @@ class UI:
             args=self.ask('Optional launcher arguments')
             if args is None: return
         context=f'Instance: {root.name}\n' if root is not None else ''
-        advice=('\nAfter restarting Steam, select Properties > Compatibility and force the Proton version used by this instance. '
+        advice=('\nIn Steam, select Properties > Compatibility and force the Proton version used by this instance. '
                 'If needed, configure its existing prefix before launching. MO2 opens its configured profile.') if windows else ''
-        if self.confirm('Create non-Steam shortcut?',f'{context}Name: {name}\nTarget: {launcher}\n{args}\n{target}\nSteam must be fully closed.'+advice,default_accept=True):
+        if live:
+            if self.confirm('Add to running Steam?',f'{context}Name: {name}\nTarget: {launcher}\nAdds to the currently signed-in Steam account via the local Steam client API.'+advice,default_accept=True):
+                appid=steam.create_live(name,launcher,args)
+                self.message('Shortcut created',f'Name: {name}\nID: {appid}\nSteam confirmed the name in its library.'+advice)
+        elif self.confirm('Create non-Steam shortcut?',f'{context}Name: {name}\nTarget: {launcher}\n{args}\n{target}\nSteam is closed.'+advice,default_accept=True):
             appid,b=steam.create(target,name,launcher,args)
             self.message('Shortcut created',f'ID: {appid}\nBackup: {b}\nRestart Steam to see entry.'+advice)
     def run(self):
