@@ -410,6 +410,9 @@ class UI:
         self.s=s; s.keypad(True); curses.curs_set(0)
         if hasattr(curses,'set_escdelay'): curses.set_escdelay(100)
         self.palette=self.init_palette()
+        if os.environ.get('MO2_TUI_MOUSE')=='1':
+            try: curses.mousemask(curses.ALL_MOUSE_EVENTS)
+            except curses.error: pass
     @staticmethod
     def init_palette():
         # Keep terminal background and honor its ANSI theme. Never require color.
@@ -494,7 +497,7 @@ class UI:
                     text='  '+label
                     attr=self.style(role,flags)
                 self.line(4+extra+i-top,2,text,attr)
-                if query and i!=at:
+                if query and i!=at and len(text.casefold())==len(text):
                     match=text.casefold().find(query.casefold())
                     if match>=0: self.line(4+extra+i-top,2+match,text[match:match+len(query)],attr|curses.A_UNDERLINE|curses.A_BOLD)
             if len(visible)>rows and w>8:
@@ -515,13 +518,30 @@ class UI:
             self.s.refresh(); raw=self.s.get_wch()
             self.notice=None
             key=ord(raw) if isinstance(raw,str) else raw
+            if key==getattr(curses,'KEY_MOUSE',-1):
+                try: _,mx,my,_,buttons=curses.getmouse()
+                except curses.error: continue
+                if buttons & getattr(curses,'BUTTON4_PRESSED',0): at-=3; continue
+                if buttons & getattr(curses,'BUTTON5_PRESSED',0): at+=3; continue
+                if buttons & (curses.BUTTON1_CLICKED|curses.BUTTON1_PRESSED|curses.BUTTON1_DOUBLE_CLICKED):
+                    if tab and my==3:
+                        destination=next((name for name,x in (('Mods',2),('Plugins',12),('Downloads',24)) if x<=mx<x+len(name)+2),None)
+                        if destination and destination!=tab:
+                            state.update(query=query,at=at,top=top)
+                            if visible: state['value']=visible[at][1]
+                            else: state.pop('value',None)
+                            return '@tab:'+destination
+                    row=my-(4+extra)+top
+                    if 4+extra<=my<4+extra+rows and 0<=row<len(visible): at=row; editing=False
+                continue
             if tab and key in (9,getattr(curses,'KEY_BTAB',-1)):
                 state.update(query=query,at=at,top=top)
                 if visible: state['value']=visible[at][1]
                 else: state.pop('value',None)
                 return '@backtab' if key==getattr(curses,'KEY_BTAB',-1) else '@tab'
             if editing:
-                if key in (27,10,13,curses.KEY_ENTER): editing=False
+                if key==27: query,at,top=edit_start; editing=False
+                elif key in (10,13,curses.KEY_ENTER): editing=False
                 elif key in (8,127,curses.KEY_BACKSPACE): query=query[:-1]; at=top=0
                 elif key==21: query=''; at=top=0
                 elif key in (curses.KEY_UP,curses.KEY_DOWN,curses.KEY_PPAGE,curses.KEY_NPAGE):
@@ -540,7 +560,7 @@ class UI:
             elif key==curses.KEY_NPAGE: at+=rows
             elif key==curses.KEY_HOME: at=0
             elif key==curses.KEY_END: at=len(visible)-1
-            elif key==ord('/') and search: editing=True
+            elif key==ord('/') and search: edit_start=(query,at,top); editing=True
             elif key==21 and search: query=''; at=top=0
             elif global_shortcuts and key in global_shortcuts:
                 state.update(query=query,at=at,top=top)
@@ -780,7 +800,7 @@ class UI:
             chosen=self.choose('Active plugin load order',[(f'{i:02X}  {name}',name) for i,name in enumerate(order)],
                                f'{root.name} | {p.name} | active plugins',state=cursor,shortcuts={ord('m'):'@move',ord('M'):'@move'},tab='Plugins')
             if chosen is None: return
-            if chosen in ('@tab','@backtab'): return chosen
+            if isinstance(chosen,str) and chosen.startswith(('@tab','@backtab')): return chosen
             try:
                 if isinstance(chosen,tuple):
                     name=chosen[1]
@@ -816,6 +836,8 @@ class UI:
                     self.message('Manager action refused / failed',str(e))
                     if tab=='Mods': return
                     tab='Mods'; continue
+                if isinstance(result,str) and result.startswith('@tab:') and result[5:] in tabs:
+                    tab=result[5:]; continue
                 if result not in ('@tab','@backtab'): return
                 tab=tabs[(tabs.index(tab)+(1 if result=='@tab' else -1))%len(tabs)]
         finally:
@@ -825,7 +847,7 @@ class UI:
             files=archives(root)
             chosen=self.choose('Downloaded archives',[(f'{f.name}  ({f.stat().st_size/1048576:.1f} MiB)',f.name) for f in files],
                                f'{root.name} | {p.name}',state=cursor,tab='Downloads',global_shortcuts={ord('n'):'@new',ord('N'):'@new'})
-            if chosen is None or chosen in ('@tab','@backtab'): return chosen
+            if chosen is None or (isinstance(chosen,str) and chosen.startswith(('@tab','@backtab'))): return chosen
             try:
                 if chosen=='@new': self.download(root,p)
                 else:
@@ -863,7 +885,7 @@ class UI:
             chosen=self.choose('Installed mods — priority order',items,
                                f'{root.name} | {p.name} | {len(marked)} marked',state=cursor,space_action=True,shortcuts=shortcuts,
                                tab='Mods',hidden=hidden,global_shortcuts={ord('c'):'@clear',ord('C'):'@clear'})
-            if chosen is None or chosen in ('@tab','@backtab'): return chosen
+            if chosen is None or (isinstance(chosen,str) and chosen.startswith(('@tab','@backtab'))): return chosen
             if chosen=='@clear': marked.clear(); continue
             direct,name=chosen if isinstance(chosen,tuple) else (None,chosen)
             folder=folders.get(name)
@@ -915,7 +937,7 @@ class UI:
                 if len(plans)!=len(targets): continue
                 details='\n'.join(n+(' | '+(', '.join(sel) or 'No plugins') if action=='enable' else '') for n,sel in plans)
                 if action=='remove': details+='\nRecoverable uninstall; refuses mods enabled in another profile.'
-                elif len(plans)>1: details+='\nEach mod has its own transaction; failures do not undo earlier changes.'
+                if len(plans)>1: details+='\nEach mod has its own transaction; failures do not undo earlier changes.'
                 if not self.confirm(f'{action.capitalize()} {len(plans)} mod(s)?',f'{p.name}\n{details}',default_accept=action!='remove'): continue
                 failures=[]; done=0
                 # Disable/remove higher-priority entries first; enable in saved order.
@@ -1024,7 +1046,7 @@ class UI:
         if not name: return
         args=self.ask('Optional launcher arguments')
         if args is None: return
-        if self.confirm('Create non-Steam shortcut?',f'{name}\n{launcher} {args}\n{target}\nSteam must be fully closed. This does not change official playtime tracking or Proton configuration.'):
+        if self.confirm('Create non-Steam shortcut?',f'{name}\n{launcher} {args}\n{target}\nSteam must be fully closed. This does not change official playtime tracking or Proton configuration.',default_accept=True):
             appid,b=steam.create(target,name,launcher,args); self.message('Shortcut created',f'ID: {appid}\nBackup: {b}\nRestart Steam to see entry.')
     def run(self):
         global GAME,DOMAIN
