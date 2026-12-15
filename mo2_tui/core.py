@@ -970,12 +970,13 @@ class UI:
         while True:
             state=mod_states(read(p/'modlist.txt')); count=sum(x=='+' for x in state.values())
             action=self.choose(f'{root.name} / {p.name}',[
-                (f'Manage mods, plugins & downloads ({count} enabled)','manage'),('Batch Nexus download / install','download'),('Install downloaded archive','install'),('Audit active plugin dependencies','audit'),('Duplicate profile (configuration only)','clone'),('Undo last TUI transaction in this instance','undo')],f'{len(active(read(p/"plugins.txt")))} active plugins',search=False,state=cursor)
+                (f'Manage mods, plugins & downloads ({count} enabled)','manage'),('Batch Nexus download / install','download'),('Install downloaded archive','install'),('Create Steam library entry','steam'),('Audit active plugin dependencies','audit'),('Duplicate profile (configuration only)','clone'),('Undo last TUI transaction in this instance','undo')],f'{len(active(read(p/"plugins.txt")))} active plugins',search=False,state=cursor)
             if action is None: return
             try:
                 if action=='manage': self.manage(root,p)
                 elif action=='download': self.download(root,p)
                 elif action=='install': self.install(root,p)
+                elif action=='steam': self.steam_menu(root,p)
                 elif action=='audit':
                     old=load_profile(p); found=sorted(issues(root,old['modlist.txt'],old['plugins.txt']))
                     self.message('Master dependency audit','\n'.join(found) if found else 'No missing active masters, missing plugin files or master-order problems detected.\nThis is not a record-level conflict check.')
@@ -1102,11 +1103,12 @@ class UI:
         if game is None: return
         data=self.game_data_menu(game)
         if data: self.message('Registered',str(settings.register(root,game,data)))
-    def steam_menu(self):
+    def steam_menu(self,root=None,p=None):
+        steam.steam_closed()
         accounts=[]
         for r in settings.steam_roots():
-            for p in (r/'userdata').glob('*/config'):
-                if p.parent.name.isdigit(): accounts.append((str(p),p/'shortcuts.vdf'))
+            for directory in sorted((r/'userdata').glob('*/config')):
+                if directory.parent.name.isdigit(): accounts.append((str(directory),directory/'shortcuts.vdf'))
         custom='@custom'
         target=self.choose('Steam account config',accounts+[('Enter custom Steam account config directory',custom)])
         if target is None: return
@@ -1114,13 +1116,29 @@ class UI:
             value=self.ask('Steam userdata account config directory')
             if not value: return
             target=Path(value).expanduser()/'shortcuts.vdf'
-        launcher=self.ask('Existing executable Linux MO2/game launcher (full path)')
+        default_name=''
+        if root is not None and p is not None:
+            record=settings.load().get(str(root),{})
+            game_name=settings.GAMES.get(record.get('game'),('',None,''))[0]
+            default_name=steam.suggested_name(root,p,game_name)
+            candidates=steam.launcher_candidates(root,p)
+            if candidates:
+                selected=self.choose('Choose existing game launcher',
+                    [(str(f),f) for f in candidates]+[('Enter another launcher path',custom)],
+                    'Suggested scripts; choose one that launches this profile.')
+                if selected is None: return
+                launcher=self.ask('Existing executable Linux MO2/game launcher (full path)') if selected==custom else str(selected)
+            else:
+                launcher=self.ask('No matching script found; enter existing Linux launcher path')
+        else:
+            launcher=self.ask('Existing executable Linux MO2/game launcher (full path)')
         if not launcher: return
-        name=self.ask('Steam library display name')
+        name=self.ask('Steam library display name',default_name)
         if not name: return
-        args=self.ask('Optional launcher arguments')
+        args=self.ask('Optional launcher arguments (profile selection is launcher-specific)')
         if args is None: return
-        if self.confirm('Create non-Steam shortcut?',f'{name}\n{launcher} {args}\n{target}\nSteam must be fully closed. This does not change official playtime tracking or Proton configuration.',default_accept=True):
+        context=f'Instance: {root.name}\nProfile: {p.name}\nVerify the launcher and arguments actually select this profile.\n' if root is not None and p is not None else ''
+        if self.confirm('Create non-Steam shortcut?',f'{context}{name}\n{launcher} {args}\n{target}\nSteam must be fully closed. This does not change official playtime tracking or Proton configuration.',default_accept=True):
             appid,b=steam.create(target,name,launcher,args); self.message('Shortcut created',f'ID: {appid}\nBackup: {b}\nRestart Steam to see entry.')
     def run(self):
         global GAME,DOMAIN
