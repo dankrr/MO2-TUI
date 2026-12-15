@@ -81,7 +81,7 @@ You can also install archives you've already downloaded. Downloads are sorted ne
 
 Close Steam completely, then open your instance and profile and choose **Create Steam library entry**. Pick your Steam account and one of the suggested launcher scripts, or enter your own path. The profile name is suggested as the shortcut name; you can change it and add any arguments your launcher needs.
 
-The launcher must already work with your chosen instance and profile. MO2-TUI suggests existing scripts but cannot determine every launcher's profile arguments. It creates a regular non-Steam shortcut and backs up the existing shortcuts. Restart Steam to see the new entry.
+The launcher must already work with your chosen instance and profile. MO2-TUI looks for existing launcher scripts inside the selected MO2 instance, starting in its main folder. If yours lives elsewhere, enter its path manually. Profile arguments depend on the launcher. It creates a regular non-Steam shortcut and backs up the existing shortcuts. Restart Steam to see the new entry.
 
 ## A few things to know
 
