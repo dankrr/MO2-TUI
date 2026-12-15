@@ -82,6 +82,18 @@ def desktop_import(name,launcher):
     if not dest.exists(): settings.write_private(dest,body.encode())
     return dest
 
+def prepare_import_marker(marker=Path('/tmp/addnonsteamgamefile')):
+    # Steam's local URL handler expects this marker. Never follow or truncate a symlink.
+    flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW
+    try:
+        fd=os.open(marker,flags,0o600)
+    except FileExistsError:
+        info=marker.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_size!=0:
+            raise ValueError('Steam import marker is not a safe empty file.')
+    else:
+        os.close(fd)
+
 def create_live(name,launcher,args='',roots=None):
     """Ask the running native Steam client to import a non-Steam shortcut."""
     launcher=validate_launcher(name,launcher,args)
@@ -99,20 +111,13 @@ def create_live(name,launcher,args='',roots=None):
                 if str(fields.get('appname','')).casefold()==name.casefold() or str(fields.get('exe','')).strip('"')==str(launcher):
                     raise ValueError('A saved Steam shortcut already has this name or target.')
     descriptor=desktop_import(name,launcher)
-    # Steam's local URL handler expects this marker. Never follow or truncate a symlink.
-    marker=Path('/tmp/addnonsteamgamefile')
-    flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW
-    try:
-        fd=os.open(marker,flags,0o600)
-    except FileExistsError:
-        info=marker.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_size!=0:
-            raise ValueError('Steam import marker is not a safe empty file.')
-    else:
-        os.close(fd)
+    prepare_import_marker()
     # No shell, debugging socket, or direct VDF modification.
-    subprocess.run([command,'steam://addnonsteamgame/'+quote(str(descriptor),safe='')],
-                   check=True,timeout=15,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    try:
+        subprocess.run([command,'steam://addnonsteamgame/'+quote(str(descriptor),safe='')],
+                       check=True,timeout=15,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    except (subprocess.TimeoutExpired,subprocess.CalledProcessError) as e:
+        raise ValueError('Steam did not acknowledge the command. Check your library before retrying.') from e
     return descriptor
 
 def create(path,name,launcher,args=''):
