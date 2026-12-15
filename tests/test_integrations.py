@@ -509,46 +509,49 @@ class IntegrationTests(unittest.TestCase):
             ui=object.__new__(core.UI); ui.choose=Mock(); ui.ask=Mock(return_value='')
             ui.confirm=Mock(return_value=True); ui.message=Mock()
             with patch.object(steam,'steam_running',return_value=True), \
-                 patch.object(steam,'create_live',return_value=Path('/import.desktop')) as live, \
+                 patch.object(steam,'create_live',return_value=3456789012) as live, \
                  patch.object(steam,'create') as offline:
                 ui.steam_menu(root,root/'profiles/Extended')
-                live.assert_called_once_with('lstseed',str(exe))
+                live.assert_called_once_with('lstseed',str(exe),'')
                 ui.choose.assert_not_called()
                 offline.assert_not_called()
-                self.assertIn('Check your library',ui.message.call_args.args[1])
+                self.assertIn('3456789012',ui.message.call_args.args[1])
 
-    def test_live_import_descriptor_and_native_url(self):
-        from urllib.parse import unquote
+    def test_live_shortcut_api_confirms_name_and_does_not_retry(self):
+        import sys
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); instance=root/'Last Seed'; instance.mkdir()
             exe=instance/'ModOrganizer.exe'; exe.write_bytes(b'MZ')
-            with patch.dict(os.environ,{'XDG_DATA_HOME':str(root/'data')}), \
+            transport=Mock()
+            with patch.dict(sys.modules,{'websocket':transport}), \
                  patch.object(steam,'steam_running',return_value=True), \
                  patch.object(steam.os,'geteuid',return_value=1000), \
-                 patch.object(steam.shutil,'which',return_value='/usr/bin/steam'), \
-                 patch.object(steam,'prepare_import_marker'), \
-                 patch.object(steam.subprocess,'run') as run:
-                descriptor=steam.create_live('Last Seed',exe,roots=[])
-                body=descriptor.read_text()
-                self.assertIn('Name=Last Seed\n',body)
-                self.assertIn('Exec="'+str(exe)+'"\n',body)
-                self.assertIn('Path='+str(instance)+'\n',body)
-                command=run.call_args.args[0]
-                self.assertEqual(command[0],'/usr/bin/steam')
-                self.assertEqual(unquote(command[1].split('addnonsteamgame/',1)[1]),str(descriptor))
-                self.assertFalse(run.call_args.kwargs.get('shell',False))
+                 patch.object(steam,'steam_debug_pages',return_value=['ws://127.0.0.1:8080/devtools/page/test']), \
+                 patch.object(steam,'evaluate',side_effect=[True,{'id':3456789012,'name':'Last Seed'}]) as evaluate:
+                self.assertEqual(steam.create_live('Last Seed',exe,roots=[]),3456789012)
+                expression=evaluate.call_args.args[1]
+                for field in ('AddShortcut','SetShortcutName','SetShortcutExe','SetShortcutStartDir','SetShortcutLaunchOptions','display_name'):
+                    self.assertIn(field,expression)
+                self.assertIn(str(exe),expression)
+                self.assertEqual(evaluate.call_count,2)
+                evaluate.reset_mock(side_effect=True)
+                evaluate.side_effect=[True,{'id':3456789012,'error':'Shortcut name was not confirmed'}]
+                with self.assertRaisesRegex(ValueError,'Check your Steam library'):
+                    steam.create_live('Last Seed',exe,roots=[])
+                self.assertEqual(evaluate.call_count,2)
 
     def test_live_import_refuses_saved_duplicate(self):
+        import sys
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); instance=root/'lstseed'; instance.mkdir()
             exe=instance/'ModOrganizer.exe'; exe.write_bytes(b'MZ')
             config=root/'userdata/123/config'; config.mkdir(parents=True)
             with patch.object(steam,'steam_closed'):
                 steam.create(config/'shortcuts.vdf','Last Seed',exe)
-            with patch.object(steam,'steam_running',return_value=True), \
+            with patch.dict(sys.modules,{'websocket':Mock()}), \
+                 patch.object(steam,'steam_running',return_value=True), \
                  patch.object(steam.os,'geteuid',return_value=1000), \
-                 patch.object(steam.shutil,'which',return_value='/usr/bin/steam'), \
-                 patch.object(steam.subprocess,'run') as run:
-                with self.assertRaises(ValueError):
+                 patch.object(steam,'steam_debug_pages') as pages:
+                with self.assertRaisesRegex(ValueError,'already has this name or target'):
                     steam.create_live('Last Seed',exe,roots=[root])
-                run.assert_not_called()
+                pages.assert_not_called()
