@@ -91,3 +91,42 @@ class CoreTests(unittest.TestCase):
                 m.rollback(root)
                 self.assertEqual((p/'plugins.txt').read_text(),original_plugins)
                 self.assertEqual((p/'loadorder.txt').read_text(),original_load)
+
+
+    def test_oblivion_plugin_header_and_lifecycle(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(m,'DOMAIN','oblivion'), patch.object(m,'require_closed'):
+            root=Path(tmp); p=root/'profiles/Default'; p.mkdir(parents=True)
+            data=root/'Data'; data.mkdir(); (root/'mods').mkdir()
+            def tes4(path,masters=(),flag=0):
+                sub=b'HEDR'+struct.pack('<H',12)+struct.pack('<fII',1.0,0,0)
+                for name in masters:
+                    payload=name.encode()+b'\0'
+                    sub+=b'MAST'+struct.pack('<H',len(payload))+payload+b'DATA'+struct.pack('<H',8)+b'\0'*8
+                path.write_bytes(b'TES4'+struct.pack('<II',len(sub),flag)+b'\0'*8+sub)
+            tes4(data/'Oblivion.esm',flag=1)
+            (p/'modlist.txt').write_text('# mods\n')
+            (p/'plugins.txt').write_text('Oblivion.esm\n')
+            (p/'loadorder.txt').write_text('Oblivion.esm\n')
+            stage=root/'stage'; stage.mkdir(); tes4(stage/'Example.esp',['Oblivion.esm'])
+            self.assertEqual(m.header(stage/'Example.esp'),(False,['Oblivion.esm']))
+            self.assertEqual(m.header(data/'Oblivion.esm'),(True,[]))
+            with patch.object(m,'GAME',data):
+                m.apply_mod(root,p,root/'mods/Example',True,['Example.esp'],stage)
+                self.assertEqual(m.active_plugin_order(m.load_profile(p)),['Oblivion.esm','Example.esp'])
+                self.assertFalse(m.issues(root,m.read(p/'modlist.txt'),m.read(p/'plugins.txt')))
+                order=['Oblivion.esm','Example.esp']
+                with self.assertRaises(m.Problem):
+                    m.reorder_plugins(root,p,order,order[::-1])
+                m.apply_mod(root,p,root/'mods/Example',False)
+                self.assertEqual(m.active_plugin_order(m.load_profile(p)),['Oblivion.esm'])
+                m.rollback(root)
+                self.assertEqual(m.active_plugin_order(m.load_profile(p)),order)
+    def test_oblivion_obse_data_archive_and_root_refusal(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(m,'DOMAIN','oblivion'):
+            root=Path(tmp)
+            z=root/'plugin.zip'; dest=root/'stage'; dest.mkdir()
+            with zipfile.ZipFile(z,'w') as f: f.writestr('Data/OBSE/Plugins/Test.dll',b'data')
+            self.assertEqual(m.extract(z,dest),dest/'Data')
+            bad=root/'root.zip'; other=root/'stage2'; other.mkdir()
+            with zipfile.ZipFile(bad,'w') as f: f.writestr('obse_loader.exe',b'exe')
+            with self.assertRaises(m.Problem): m.extract(bad,other)

@@ -13,9 +13,9 @@ class IntegrationTests(unittest.TestCase):
                     for n in core.CONFIGS: (p/n).touch()
                     data=r/'Data'; data.mkdir(); (data/settings.GAMES[game][2]).touch()
                     self.assertEqual(settings.register(r,game,data),r)
-                self.assertEqual(len(settings.load()),3)
-                settings.unregister(root/'ttw'); self.assertEqual(len(settings.load()),2)
-                self.assertEqual(len(settings.discover(root)),3)
+                self.assertEqual(len(settings.load()),len(settings.GAMES))
+                settings.unregister(root/'ttw'); self.assertEqual(len(settings.load()),len(settings.GAMES)-1)
+                self.assertEqual(len(settings.discover(root)),len(settings.GAMES))
     def test_nexus_key_refresh(self):
         with tempfile.TemporaryDirectory() as t, patch.object(settings,'CONFIG',Path(t)), patch.object(nexus,'validate',return_value={'is_premium':True}):
             nexus.set_key('dummy-first'); nexus.set_key('dummy-second')
@@ -358,3 +358,71 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(ui.choose('Mods',items,state=state,tab='Mods'),'@tab:Downloads')
         self.assertEqual(state['query'],'')
         self.assertEqual(state['value'],'b')
+
+    def test_oblivion_steam_discovery_and_nexus_domain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); apps=root/'steamapps'
+            data=apps/'common/Oblivion/Data'; data.mkdir(parents=True)
+            (apps/'appmanifest_22330.acf').write_text('"AppState" { "appid" "22330" "installdir" "Oblivion" }')
+            self.assertEqual(settings.steam_game_data('oblivion',[root]),[])
+            (data/'Oblivion.esm').touch()
+            self.assertEqual(settings.steam_game_data('oblivion',[root]),[data])
+            self.assertEqual(settings.steam_game_data('newvegas',[root]),[])
+        self.assertEqual(nexus.parse_batch('123 https://www.nexusmods.com/oblivion/mods/456?file_id=789','oblivion'),[(123,None),(456,789)])
+        with self.assertRaises(ValueError):
+            nexus.parse_batch('https://www.nexusmods.com/oblivionremastered/mods/456','oblivion')
+
+
+    def test_directory_browser_navigation_and_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp); games=home/'Games'; games.mkdir()
+            viva=games/'viva'; (viva/'mods').mkdir(parents=True)
+            profile=viva/'profiles/Default'; profile.mkdir(parents=True)
+            for name in core.CONFIGS: (profile/name).touch()
+            (home/'.hidden').mkdir(); (home/'file.txt').touch()
+            self.assertEqual(settings.directory_children(home),[games])
+            self.assertEqual(settings.directory_children(home,True),[home/'.hidden',games])
+            self.assertTrue(settings.is_mo2_directory(viva))
+            ui=object.__new__(core.UI); ui.choose=Mock(side_effect=[games,'@parent',games,('@space',viva)])
+            ui.message=Mock()
+            with patch.object(core.Path,'home',return_value=home):
+                self.assertEqual(ui.directory_browser(),viva)
+            first=ui.choose.call_args_list[0]
+            self.assertEqual(first.args[1][0],('...  (parent directory)','@parent'))
+            self.assertEqual(first.args[2],str(home))
+            self.assertIn(('viva/  [MO2]',viva),ui.choose.call_args.args[1])
+            ui.message.assert_not_called()
+
+    def test_directory_browser_invalid_hidden_and_cancel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp); child=home/'.local'; child.mkdir()
+            ui=object.__new__(core.UI); ui.message=Mock()
+            ui.choose=Mock(side_effect=['@hidden',('@space',child),None])
+            self.assertIsNone(ui.directory_browser(start=home))
+            self.assertNotIn(('.local/',child),ui.choose.call_args_list[0].args[1])
+            self.assertIn(('.local/',child),ui.choose.call_args_list[1].args[1])
+            self.assertEqual(ui.message.call_args.args[0],'Not an MO2 instance')
+            ui.choose=Mock(side_effect=[child,('@space','@current')])
+            self.assertEqual(ui.directory_browser(discover=True,start=home),child)
+
+    def test_directory_browser_keys(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock()
+        items=[('...','@parent'),('Games/',Path('/home/test/Games'))]
+        ui.s.get_wch.side_effect=[core.curses.KEY_DOWN,'\n']
+        self.assertEqual(ui.choose('Browse',items,search=False,space_action=True,directory=True),items[1][1])
+        ui.s.get_wch.side_effect=[core.curses.KEY_DOWN,' ']
+        self.assertEqual(ui.choose('Browse',items,search=False,space_action=True,directory=True),('@space',items[1][1]))
+        ui.s.get_wch.side_effect=[core.curses.KEY_LEFT]
+        self.assertEqual(ui.choose('Browse',items,search=False,space_action=True,directory=True),'@parent')
+        ui.s.get_wch.side_effect=['\x1b']
+        self.assertIsNone(ui.choose('Browse',items,search=False,space_action=True,directory=True))
+
+    def test_register_browser_cancel_leaves_registry_unchanged(self):
+        ui=object.__new__(core.UI); ui.directory_browser=Mock(return_value=None)
+        ui.choose=Mock(); ui.game_data_menu=Mock()
+        with patch.object(settings,'register') as register:
+            ui.register_menu()
+            register.assert_not_called()
+        ui.choose.assert_not_called()
+        ui.game_data_menu.assert_not_called()
