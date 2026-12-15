@@ -13,8 +13,7 @@ MO2-TUI lets me do those everyday tasks from a terminal, without leaving Game Mo
 - Fallout 3
 - Fallout: New Vegas
 - Tale of Two Wastelands (TTW)
-
-Classic Oblivion support and a keyboard-driven instance folder browser are available for testing in [PR #6](https://github.com/dankrr/MO2-TUI/pull/6).
+- The Elder Scrolls IV: Oblivion (original, not Remastered)
 
 ## What can it do?
 
@@ -45,7 +44,7 @@ To update later, open the same folder and run `git pull --ff-only`.
 ### First-time setup
 
 1. Choose **Register existing MO2 instance**.
-2. Enter the path to your existing MO2 instance (the folder containing `mods` and `profiles`).
+2. Browse from your home directory. Press Enter to open a folder and Space to select your instance. Compatible folders are marked `[MO2]`.
 3. Pick your game. The program will look for its Steam installation automatically. Press Ctrl+E if you need to use a custom game Data path.
 4. To download mods, open Settings and enter your [Nexus Mods API key](https://www.nexusmods.com/users/myaccount?tab=api). Direct Nexus downloads require Premium. You can still manage local mods without it.
 5. Open your instance, choose your profile and start managing mods.
@@ -58,7 +57,7 @@ Your API key is stored locally and isn't shared.
 | --- | --- |
 | Arrow keys | Navigate |
 | Enter | Open or accept |
-| Space | Toggle a mod or expand a category |
+| Space | Toggle a mod, expand a category or select a folder |
 | Esc | Cancel or go back |
 | Tab | Switch between Mods, Plugins and Downloads |
 | / | Search the current list |
@@ -68,6 +67,9 @@ Your API key is stored locally and isn't shared.
 | X / C | Mark multiple mods / clear marks |
 | I | Inspect a mod |
 | N | Start a Nexus download queue in Downloads |
+| H | Show hidden folders in the directory browser |
+
+In the directory browser, Enter on `...` goes up a level. Space on `.` selects the current folder.
 
 ## Downloading mods
 
@@ -81,7 +83,7 @@ MO2-TUI is still experimental. It works alongside MO2 rather than replacing ever
 
 - FOMOD, complex installers, automatic mod updates, LOOT and full conflict detection are not supported yet. Use MO2 for those tasks.
 - Batch changes can partially succeed. Each successful mod change has its own backup.
-- Keep launching games through your existing MO2 setup.
+- Keep launching games through your existing MO2 setup. For original Oblivion, MO2 must apply the saved plugin load order to file timestamps before play.
 - Steam shortcut creation requires Steam to be fully closed and an existing game launcher.
 
 ## Development
