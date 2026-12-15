@@ -13,9 +13,9 @@ class IntegrationTests(unittest.TestCase):
                     for n in core.CONFIGS: (p/n).touch()
                     data=r/'Data'; data.mkdir(); (data/settings.GAMES[game][2]).touch()
                     self.assertEqual(settings.register(r,game,data),r)
-                self.assertEqual(len(settings.load()),3)
-                settings.unregister(root/'ttw'); self.assertEqual(len(settings.load()),2)
-                self.assertEqual(len(settings.discover(root)),3)
+                self.assertEqual(len(settings.load()),len(settings.GAMES))
+                settings.unregister(root/'ttw'); self.assertEqual(len(settings.load()),len(settings.GAMES)-1)
+                self.assertEqual(len(settings.discover(root)),len(settings.GAMES))
     def test_nexus_key_refresh(self):
         with tempfile.TemporaryDirectory() as t, patch.object(settings,'CONFIG',Path(t)), patch.object(nexus,'validate',return_value={'is_premium':True}):
             nexus.set_key('dummy-first'); nexus.set_key('dummy-second')
@@ -358,3 +358,16 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(ui.choose('Mods',items,state=state,tab='Mods'),'@tab:Downloads')
         self.assertEqual(state['query'],'')
         self.assertEqual(state['value'],'b')
+
+    def test_oblivion_steam_discovery_and_nexus_domain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); apps=root/'steamapps'
+            data=apps/'common/Oblivion/Data'; data.mkdir(parents=True)
+            (apps/'appmanifest_22330.acf').write_text('"AppState" { "appid" "22330" "installdir" "Oblivion" }')
+            self.assertEqual(settings.steam_game_data('oblivion',[root]),[])
+            (data/'Oblivion.esm').touch()
+            self.assertEqual(settings.steam_game_data('oblivion',[root]),[data])
+            self.assertEqual(settings.steam_game_data('newvegas',[root]),[])
+        self.assertEqual(nexus.parse_batch('123 https://www.nexusmods.com/oblivion/mods/456?file_id=789','oblivion'),[(123,None),(456,789)])
+        with self.assertRaises(ValueError):
+            nexus.parse_batch('https://www.nexusmods.com/oblivionremastered/mods/456','oblivion')
