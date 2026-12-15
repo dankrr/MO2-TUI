@@ -1116,30 +1116,29 @@ class UI:
             value=self.ask('Steam userdata account config directory')
             if not value: return
             target=Path(value).expanduser()/'shortcuts.vdf'
-        default_name=''
-        if root is not None and p is not None:
-            record=settings.load().get(str(root),{})
-            game_name=settings.GAMES.get(record.get('game'),('',None,''))[0]
-            default_name=steam.suggested_name(root,p,game_name)
-            candidates=steam.launcher_candidates(root,p)
-            if candidates:
-                selected=self.choose('Choose existing game launcher',
-                    [(str(f),f) for f in candidates]+[('Enter another launcher path',custom)],
-                    'Suggested scripts; choose one that launches this profile.')
-                if selected is None: return
-                launcher=self.ask('Existing executable Linux MO2/game launcher (full path)') if selected==custom else str(selected)
-            else:
-                launcher=self.ask('No matching script found; enter existing Linux launcher path')
+        default_name=steam.suggested_name(root) if root is not None else ''
+        exe=steam.instance_executable(root) if root is not None else None
+        if exe is not None:
+            launcher=str(exe)
         else:
-            launcher=self.ask('Existing executable Linux MO2/game launcher (full path)')
+            launcher=self.ask('Enter path to ModOrganizer.exe or existing Linux launcher')
         if not launcher: return
-        name=self.ask('Steam library display name',default_name)
+        label=f'Steam library name (Enter for {default_name})' if default_name else 'Steam library display name'
+        name=self.ask(label)
+        if name is None: return
+        name=name or default_name
         if not name: return
-        args=self.ask('Optional launcher arguments (profile selection is launcher-specific)')
-        if args is None: return
-        context=f'Instance: {root.name}\nProfile: {p.name}\nVerify the launcher and arguments actually select this profile.\n' if root is not None and p is not None else ''
-        if self.confirm('Create non-Steam shortcut?',f'{context}{name}\n{launcher} {args}\n{target}\nSteam must be fully closed. This does not change official playtime tracking or Proton configuration.',default_accept=True):
-            appid,b=steam.create(target,name,launcher,args); self.message('Shortcut created',f'ID: {appid}\nBackup: {b}\nRestart Steam to see entry.')
+        windows=Path(launcher).suffix.casefold()=='.exe'
+        args=''
+        if not windows:
+            args=self.ask('Optional launcher arguments')
+            if args is None: return
+        context=f'Instance: {root.name}\n' if root is not None else ''
+        advice=('\nAfter restarting Steam, select Properties > Compatibility and force the Proton version used by this instance. '
+                'If needed, configure its existing prefix before launching. MO2 opens its configured profile.') if windows else ''
+        if self.confirm('Create non-Steam shortcut?',f'{context}Name: {name}\nTarget: {launcher}\n{args}\n{target}\nSteam must be fully closed.'+advice,default_accept=True):
+            appid,b=steam.create(target,name,launcher,args)
+            self.message('Shortcut created',f'ID: {appid}\nBackup: {b}\nRestart Steam to see entry.'+advice)
     def run(self):
         global GAME,DOMAIN
         cursor={}
