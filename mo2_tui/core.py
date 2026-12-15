@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MO2 terminal interface and profile operations for Fallout 3 / New Vegas / TTW."""
+"""MO2 terminal interface and profile operations for Fallout 3 / New Vegas / TTW / Oblivion."""
 import time, curses, os, sys, re, shutil, subprocess, tempfile, zipfile, struct, json, hashlib, stat, urllib.request, urllib.error
 from pathlib import Path, PurePosixPath
 from datetime import datetime
@@ -62,9 +62,11 @@ def index(root, ml, extra=None):
     return out
 
 def header(p):
+    # Classic TES4 has a 20-byte record header; FO3/FNV use 24 bytes.
+    header_size=20 if DOMAIN=='oblivion' else 24
     with p.open('rb') as f:
-        h=f.read(24)
-        if len(h)!=24 or h[:4]!=b'TES4': raise Problem(f'Invalid TES4 plugin: {p.name}')
+        h=f.read(header_size)
+        if len(h)!=header_size or h[:4]!=b'TES4': raise Problem(f'Invalid TES4 plugin: {p.name}')
         length,flags=struct.unpack_from('<II',h,4)
         if length>16*1024*1024: raise Problem(f'Unexpected header size: {p.name}')
         data=f.read(length)
@@ -140,13 +142,13 @@ def require_closed():
         try:
             if p.stat().st_uid!=os.getuid(): continue
             comm=(p/'comm').read_text().strip().lower()
-            if comm in ('falloutnv.exe','falloutnvlaunc','modorganizer.ex','modorganizer.exe','nvse_loader.exe','fallout3.exe','falloutlauncher','falloutlauncher.exe','fose_loader.exe','fallout3ng.exe','nvforever'):
-                raise Problem('Close Fallout and Mod Organizer 2 before changing profiles.')
+            if comm in ('falloutnv.exe','falloutnvlaunc','modorganizer.ex','modorganizer.exe','nvse_loader.exe','fallout3.exe','falloutlauncher','falloutlauncher.exe','fose_loader.exe','fallout3ng.exe','nvforever','oblivion.exe','oblivionlaunche','oblivionlauncher.exe','obse_loader.exe','xobse_loader.exe'):
+                raise Problem('Close the game and Mod Organizer 2 before changing profiles.')
             args=(p/'cmdline').read_bytes().split(b'\0')
             for arg in args[:4]:
                 s=arg.decode(errors='replace').replace('\\','/').split('/')[-1].lower()
-                if s in ('falloutnv.exe','falloutnvlauncher.exe','modorganizer.exe','nvse_loader.exe','fallout3.exe','falloutlauncher.exe','fose_loader.exe'):
-                    raise Problem('Close Fallout and Mod Organizer 2 before changing profiles.')
+                if s in ('falloutnv.exe','falloutnvlauncher.exe','modorganizer.exe','nvse_loader.exe','fallout3.exe','falloutlauncher.exe','fose_loader.exe','oblivion.exe','oblivionlauncher.exe','obse_loader.exe','xobse_loader.exe'):
+                    raise Problem('Close the game and Mod Organizer 2 before changing profiles.')
         except (FileNotFoundError,PermissionError,ProcessLookupError): pass
 
 def transaction(root, changes, moves=(), action='change'):
@@ -327,7 +329,7 @@ def reorder_plugins(root,p,before,ordered):
     if len(ordered)!=len(current) or set(ordered)!=set(current):
         raise Problem('Invalid plugin load order.')
     if ordered==current: return 'No changes needed.'
-    base={'falloutnv.esm','fallout3.esm'}
+    base={'falloutnv.esm','fallout3.esm','oblivion.esm'}
     if any(x.casefold() in base and ordered.index(x)!=current.index(x) for x in current):
         raise Problem('The base game master cannot be moved.')
     ix=index(root,old['modlist.txt'])
@@ -393,7 +395,7 @@ def extract(archive,stage):
         if p.is_symlink() or not (p.is_file() or p.is_dir()) or (p.is_file() and p.stat().st_nlink>1): raise Problem('Archive contains link or special file')
         if p.name.casefold()=='fomod': raise Problem('FOMOD detected. Install with MO2 GUI to choose options.')
     # Refuse ambiguous multi-option archives. Support Data wrapper and single nested folder.
-    markers={'meshes','textures','sound','music','nvse','config','keywords','menus','scripts','interface','mcm','video','shaders','strings','lsdata'}
+    markers={'meshes','textures','sound','music','nvse','config','keywords','menus','scripts','interface','mcm','video','shaders','strings','lsdata','obse','distantlod','menus','trees','shaders','fonts','ini','docs'}
     base=stage
     while True:
         children=list(base.iterdir()); dirs=[p for p in children if p.is_dir()]
@@ -457,7 +459,7 @@ class UI:
             except curses.error: pass
     def frame(self,title,sub=''):
         self.s.erase()
-        self.line(0,1,' MO2 TUI | Fallout 3 / New Vegas / TTW ',self.style('accent',curses.A_BOLD))
+        self.line(0,1,' MO2 TUI | Fallout & Oblivion ',self.style('accent',curses.A_BOLD))
         role='error' if any(word in title.casefold() for word in ('failed','refused')) else 'accent'
         self.line(1,1,title,self.style(role,curses.A_BOLD))
         self.line(2,1,sub,self.style('detail'))
@@ -798,13 +800,13 @@ class UI:
         while True:
             order=active_plugin_order(load_profile(p))
             chosen=self.choose('Active plugin load order',[(f'{i:02X}  {name}',name) for i,name in enumerate(order)],
-                               f'{root.name} | {p.name} | active plugins',state=cursor,shortcuts={ord('m'):'@move',ord('M'):'@move'},tab='Plugins')
+                               f'{root.name} | {p.name} | '+('MO2 applies timestamps at launch' if DOMAIN=='oblivion' else 'active plugins'),state=cursor,shortcuts={ord('m'):'@move',ord('M'):'@move'},tab='Plugins')
             if chosen is None: return
             if isinstance(chosen,str) and chosen.startswith(('@tab','@backtab')): return chosen
             try:
                 if isinstance(chosen,tuple):
                     name=chosen[1]
-                    if name.casefold() in ('falloutnv.esm','fallout3.esm'): raise Problem('The base game master cannot be moved.')
+                    if name.casefold() in ('falloutnv.esm','fallout3.esm','oblivion.esm'): raise Problem('The base game master cannot be moved.')
                     moved=self.move_order('Move plugin',order,name)
                     if moved is not None and moved!=order:
                         reorder_plugins(root,p,order,moved); self.notice='Plugin load order saved.'
@@ -1092,7 +1094,7 @@ class UI:
 
 def main():
     if len(sys.argv)>1 and sys.argv[1] in ('--help','-h'):
-        print('mo2-tui: interactive Fallout 3 / New Vegas / TTW MO2 companion. Run in a terminal with a TTY.'); return
+        print('mo2-tui: interactive Fallout 3 / New Vegas / TTW / Oblivion MO2 companion. Run in a terminal with a TTY.'); return
     if not sys.stdin.isatty(): sys.exit('Run mo2-tui in a terminal (SSH: ssh -t ...).')
     try: curses.wrapper(lambda s:UI(s).run())
     except KeyboardInterrupt: pass
