@@ -81,9 +81,9 @@ You can also install archives you've already downloaded. Downloads are sorted ne
 
 Open your instance and profile and choose **Create Steam library entry**. Enter a name, or press Enter to use the instance folder name. MO2-TUI finds `ModOrganizer.exe` and prepares a regular non-Steam shortcut.
 
-If native Steam is running, MO2-TUI sends an import request to Steam itself using its local add-non-Steam-game URL handler. This method is intended to work without Decky, a debugging port or a Steam restart. A small local desktop entry supplies the name and executable path. Check the library after sending the request: Steam does not return a creation confirmation or AppID, and live imports are experimental. Do not retry blindly. The currently signed-in account is used.
+If Steam is running, the TUI can create a shortcut through the local Steam client API. It requires the optional Python package `websocket-client` (`sudo pacman -S python-websocket-client` on Arch) and Steam's existing loopback CEF debugging interface at `127.0.0.1:8080`. MO2-TUI never enables that interface or exposes it to the network. No Decky plugin, temporary desktop entry or live VDF edit is needed. The TUI reports the returned shortcut ID after checking its name in Steam. Live support remains experimental.
 
-If Steam is closed, choose your account and create the shortcut using the backed-up offline shortcut file instead. Flatpak-only Steam is not supported by the live method yet.
+If the API is unavailable, close Steam and use the backed-up offline shortcut file method. If an entry already points at this MO2 executable, rename or remove it in Steam rather than adding a duplicate.
 
 In Steam, open the new entry's Properties > Compatibility and select the Proton version that works with your MO2 setup. If needed, configure its existing prefix before launching. MO2 opens its own configured profile.
 
