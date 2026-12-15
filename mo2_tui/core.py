@@ -1139,10 +1139,9 @@ class UI:
         advice=('\nIn Steam, select Properties > Compatibility and force the Proton version used by this instance. '
                 'If needed, configure its existing prefix before launching. MO2 opens its configured profile.') if windows else ''
         if live:
-            if args: self.message('Live shortcut import','Custom arguments must be set in Steam after import.'); return
-            if self.confirm('Add to running Steam?',f'{context}Name: {name}\nTarget: {launcher}\nAdds to the currently signed-in Steam account. Check the library afterward.'+advice,default_accept=True):
-                descriptor=steam.create_live(name,launcher)
-                self.message('Import requested',f'Sent an import request for {name} to Steam.\nCheck your library before retrying. The client does not return an AppID or confirm creation.\nImport descriptor: {descriptor}'+advice)
+            if self.confirm('Add to running Steam?',f'{context}Name: {name}\nTarget: {launcher}\nAdds to the currently signed-in Steam account via the local Steam client API.'+advice,default_accept=True):
+                appid=steam.create_live(name,launcher,args)
+                self.message('Shortcut created',f'Name: {name}\nID: {appid}\nSteam confirmed the name in its library.'+advice)
         elif self.confirm('Create non-Steam shortcut?',f'{context}Name: {name}\nTarget: {launcher}\n{args}\n{target}\nSteam is closed.'+advice,default_accept=True):
             appid,b=steam.create(target,name,launcher,args)
             self.message('Shortcut created',f'ID: {appid}\nBackup: {b}\nRestart Steam to see entry.'+advice)
