@@ -453,3 +453,49 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(cursor['query'],'')
             self.assertEqual(cursor['top'],0)
             self.assertEqual(ui.choose.call_args.args[1][0][1],'new.zip')
+
+
+    def test_steam_launcher_suggestions_are_scoped_and_not_executed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp); root=home/'Games/viva'; profile=root/'profiles/Viva Extended'
+            profile.mkdir(parents=True); bin=home/'.local/bin'; bin.mkdir(parents=True)
+            def script(path,body='exit 0'):
+                path.write_text('#!/bin/sh\n'+body+'\n'); path.chmod(0o755)
+                return path
+            local=script(root/'launch.sh')
+            matched=script(bin/'launch-viva')
+            explicit=script(bin/'custom-run',f'echo "{root}"')
+            script(bin/'launch-other')
+            script(root/'install.sh')
+            script(root/'launch.exe')
+            (root/'start.sh').write_text('#!/bin/sh\n')
+            mod=root/'mods/Example'; mod.mkdir(parents=True); script(mod/'launch.sh')
+            self.assertEqual(steam.launcher_candidates(root,profile,home),[explicit,matched,local])
+            self.assertEqual(steam.suggested_name(root,profile),'Viva Extended')
+            self.assertEqual(steam.suggested_name(root,root/'profiles/Default'),'viva')
+
+    def test_profile_steam_shortcut_review_and_cancel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/'viva'; profile=root/'profiles/Extended'
+            account=Path(tmp)/'Steam/userdata/123/config'; account.mkdir(parents=True)
+            launcher=root/'launch.sh'
+            ui=object.__new__(core.UI); ui.choose=Mock(side_effect=[account/'shortcuts.vdf',launcher])
+            ui.ask=Mock(side_effect=['Extended','--my-profile']); ui.confirm=Mock(return_value=True); ui.message=Mock()
+            with patch.object(steam,'steam_closed'), patch.object(settings,'steam_roots',return_value=[Path(tmp)/'Steam']), \
+                 patch.object(settings,'load',return_value={str(root):{'game':'newvegas'}}), \
+                 patch.object(steam,'launcher_candidates',return_value=[launcher]), \
+                 patch.object(steam,'create',return_value=(123,Path('/backup'))) as create:
+                ui.steam_menu(root,profile)
+                ui.ask.assert_any_call('Steam library display name','Extended')
+                create.assert_called_once_with(account/'shortcuts.vdf','Extended',str(launcher),'--my-profile')
+                self.assertIn('Profile: Extended',ui.confirm.call_args.args[1])
+                ui.choose.side_effect=[account/'shortcuts.vdf',None]
+                create.reset_mock()
+                ui.steam_menu(root,profile)
+                create.assert_not_called()
+
+    def test_steam_shortcut_requires_closed_steam_before_prompts(self):
+        ui=object.__new__(core.UI); ui.choose=Mock()
+        with patch.object(steam,'steam_closed',side_effect=ValueError('Exit Steam')):
+            with self.assertRaises(ValueError): ui.steam_menu()
+        ui.choose.assert_not_called()
