@@ -465,7 +465,7 @@ class UI:
         role='error' if any(word in title.casefold() for word in ('failed','refused')) else 'accent'
         self.line(1,1,title,self.style(role,curses.A_BOLD))
         self.line(2,1,sub,self.style('detail'))
-    def choose(self,title,items,sub='',search=True,state=None,multi=False,space_action=False,shortcuts=None,tab=None,hidden=None,global_shortcuts=None):
+    def choose(self,title,items,sub='',search=True,state=None,multi=False,space_action=False,shortcuts=None,tab=None,hidden=None,global_shortcuts=None,directory=False):
         # Caller-owned state keeps the highlighted item and filter across actions.
         state={} if state is None else state
         query=state.get('query','') if search else ''
@@ -509,6 +509,7 @@ class UI:
                 for i in range(rows): self.line(4+extra+i,w-2,'┃' if start<=i<start+thumb else '│',self.style('accent') if start<=i<start+thumb else curses.A_DIM)
             if editing:
                 hint='Type to filter | Enter: done | Esc: cancel typing | Ctrl+U: clear'
+            elif directory: hint='Enter: open | Space: select | Esc: cancel'
             elif multi: hint='Space: toggle | Enter: apply | Esc: cancel'
             elif tab=='Mods': hint='M: move D: off U: uninstall A: enable X: mark I: info'
             elif tab=='Downloads': hint='N: Nexus queue | Enter: install | Esc: back'
@@ -516,7 +517,8 @@ class UI:
             elif space_action: hint='Space: enable/disable | Enter: actions | Esc/Left: back'
             else: hint='Space/Enter/Right: open | Esc/Left: back'
             self.line(h-3,1,hint,self.style('accent'))
-            self.line(h-2,1,('Tab: switch | ' if tab else '')+('Space: toggle | C: clear marks | /: search' if tab=='Mods' else '↑↓: move | /: search | Esc: back') if tab else '↑↓: move | PgUp/PgDn: scroll'+(' | /: search | Ctrl+U: clear' if search else ''),curses.A_DIM)
+            if directory: self.line(h-2,1,'↑↓: move | Left: parent | H: hidden folders',curses.A_DIM)
+            else: self.line(h-2,1,('Tab: switch | ' if tab else '')+('Space: toggle | C: clear marks | /: search' if tab=='Mods' else '↑↓: move | /: search | Esc: back') if tab else '↑↓: move | PgUp/PgDn: scroll'+(' | /: search | Ctrl+U: clear' if search else ''),curses.A_DIM)
             notice=getattr(self,'notice',None)
             if notice: self.line(h-1,1,notice,self.style('success',curses.A_BOLD))
             self.s.refresh(); raw=self.s.get_wch()
@@ -553,6 +555,7 @@ class UI:
                     at+= {curses.KEY_UP:-1,curses.KEY_DOWN:1,curses.KEY_PPAGE:-rows,curses.KEY_NPAGE:rows}[key]
                 elif isinstance(raw,str) and raw.isprintable(): query+=raw; at=top=0
                 continue
+            if directory and key==curses.KEY_LEFT: return '@parent'
             if key in (27,curses.KEY_LEFT):
                 state.update(query=query,at=at,top=top)
                 if visible: state['value']=visible[at][1]
@@ -1023,10 +1026,69 @@ class UI:
             elif key in (5,ord('e'),ord('E')):
                 custom=self.ask('Custom game Data directory (contains base ESM)',path)
                 if custom: return custom
+    def directory_browser(self,discover=False,start=None):
+        """Browse directories only; Space returns exactly one selected path."""
+        current=Path.home() if start is None else Path(start).expanduser()
+        current=current.absolute()
+        show_hidden=False; cursor={}
+        while True:
+            try:
+                children=settings.directory_children(current,show_hidden)
+            except OSError as e:
+                self.message('Cannot open directory',str(e))
+                return None
+            items=[('...  (parent directory)','@parent')] if current.parent!=current else []
+            items.append(('.  (select this directory)','@current'))
+            for child in children:
+                label=child.name+'/'
+                if settings.is_mo2_directory(child): label+='  [MO2]'
+                items.append((label,child))
+            title='Choose directory to discover instances' if discover else 'Choose MO2 instance directory'
+            selected=self.choose(title,items,str(current),search=False,state=cursor,space_action=True,
+                                 directory=True,global_shortcuts={ord('h'):'@hidden',ord('H'):'@hidden'})
+            if selected is None: return None
+            if selected=='@hidden':
+                show_hidden=not show_hidden
+                continue
+            commit=isinstance(selected,tuple) and selected[0]=='@space'
+            target=selected[1] if commit else selected
+            if target=='@parent':
+                if not commit and current.parent!=current:
+                    previous=current; current=current.parent; cursor={'value':previous}
+                continue
+            if target=='@current':
+                if not commit: continue
+                target=current
+            if not isinstance(target,Path): continue
+            if commit:
+                if not target.is_dir():
+                    self.message('Directory unavailable','The selected directory no longer exists.')
+                    continue
+                if not discover and not settings.is_mo2_directory(target):
+                    self.message('Not an MO2 instance','Select a folder containing mods, profiles and a usable MO2 profile.')
+                    continue
+                try: return target.resolve()
+                except (OSError,RuntimeError) as e:
+                    self.message('Cannot select directory',str(e))
+                    continue
+            try:
+                # Check access before leaving the current directory.
+                settings.directory_children(target,show_hidden)
+            except OSError as e:
+                self.message('Cannot open directory',str(e))
+                continue
+            current=target; cursor={}
     def register_menu(self,discover=False):
-        base=self.ask('MO2 data directory or parent directory' if discover else 'Existing MO2 data directory')
-        if not base: return
-        root=self.choose('Discovered instances',[(str(p),p) for p in settings.discover(base)]) if discover else Path(base)
+        base=self.directory_browser(discover=discover)
+        if base is None: return
+        if discover:
+            candidates=settings.discover(base)
+            if not candidates:
+                self.message('No MO2 instances found','Choose a different parent directory.')
+                return
+            root=self.choose('Discovered instances',[(str(p),p) for p in candidates])
+        else:
+            root=base
         if root is None: return
         game=self.choose('Game',[(v[0],k) for k,v in settings.GAMES.items()],search=False)
         if game is None: return
