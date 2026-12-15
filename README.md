@@ -1,6 +1,6 @@
 # MO2-TUI
 
-An unofficial native Linux terminal companion for existing Mod Organizer 2 installations of Fallout 3, Fallout: New Vegas and Tale of Two Wastelands (TTW). Intended for desktop Linux, Steam Deck and SSH.
+An unofficial native Linux terminal companion for existing Mod Organizer 2 installations of Fallout 3, Fallout: New Vegas, Tale of Two Wastelands (TTW), and The Elder Scrolls IV: Oblivion (classic). Intended for desktop Linux, Steam Deck and SSH.
 
 **Version 0.2.0 — experimental.** Local fixture tests pass; live testing with MO2, Steam and Nexus accounts remains outstanding. Always retain an independent backup of valuable instances and saves.
 
@@ -12,11 +12,17 @@ From the checkout, run `python3 -m mo2_tui`. To install as a command, use `pipx 
 
 ## Getting started
 
-1. Close Fallout and MO2 before changing profile data. Run the manager in a terminal or via SSH with a PTY (`ssh -t HOST`).
+1. Close the game and MO2 before changing profile data. Run the manager in a terminal or via SSH with a PTY (`ssh -t HOST`).
 2. Register an existing MO2 data directory containing `mods` and `profiles`, or discover instances by selecting a parent directory. Select the game. The manager detects Steam installations using library and app manifests (including secondary libraries, Flatpak Steam and Fallout 3 GOTY), and checks for the expected base ESM. Press Enter to accept, Up/Down to switch detected installations, or Ctrl+E (or E) to enter a custom `Data` path. If nothing is detected, enter the path manually. TTW uses the New Vegas Nexus domain and game data.
 3. In Settings, enter a personal Nexus API key (https://www.nexusmods.com/users/myaccount?tab=api). It is masked, validated before replacement, and stored with mode 0600 under `$XDG_CONFIG_HOME/mo2-tui` (defaults to `~/.config/mo2-tui`). Premium is required for unattended Nexus downloads. Existing external downloader credentials are not automatically read; enter the key once in this app.
 4. Select an instance and profile. Use **Batch Nexus download / install** to paste multiple Nexus mod IDs or game-specific URLs. Download only, or download and install into the selected profile. Choose compatibility patches and optional plugin variants manually. Registered instances appear directly in the main menu, and single-profile instances open without an additional selection screen. For instances with multiple profiles, the last opened profile is saved locally and appears first, already highlighted, even after a restart. This does not change MO2's own active profile.
 5. Manage installed mods, inspect masters, view active plugins, duplicate profile configuration without copying saves, or undo the most recent completed mod transaction. Space or Enter opens menu items; Left/Esc goes back. Press `/` to filter in place; Ctrl+U clears the filter. Space toggles installed mods or file checkboxes; Enter opens mod actions or applies a multi-selection.
+
+## Oblivion (classic) support
+
+Register the existing MO2 data directory for your Oblivion instance and select **The Elder Scrolls IV: Oblivion (Classic)**. Steam discovery uses app ID 22330 and checks for `Oblivion.esm`; custom game Data paths (such as a GOG install) remain available. Use the Nexus `oblivion` domain or numeric IDs. Existing profiles, mod priorities, batch downloads, ordinary Data archives, plugin inspection, reorder, and recoverable changes use the same interface. TES4 records use the classic 20-byte header rather than the Fallout 24-byte header.
+
+Launch through the existing MO2 setup after changing load order: classic Oblivion uses plugin file timestamps at runtime. The TUI changes profile lists, not shared plugin timestamps, game executables or the game Data directory. MO2 must apply the saved order; verify it before starting a game. Modlists using Root Builder or Wrye Bash can still require those tools. Game-root script extender installation, OMOD packages, complex BAIN/FOMOD installers, and automatic Bashed Patch generation are not implemented. Oblivion Remastered is not supported.
 
 ## Mod priority and plugin load order
 
@@ -80,6 +86,6 @@ Core modules: `core.py` (TUI and profile operations), `settings.py` (registry), 
 
 ## Roadmap
 
-FOMOD support, supported launcher generation, LOOT integration, richer load-order editing, automatic updates, record-level conflict checks, and broader integration tests. Fallout 3, New Vegas and TTW remain the intended scope.
+FOMOD support, supported launcher generation, LOOT integration, richer load-order editing, automatic updates, record-level conflict checks, and broader integration tests. Fallout 3, New Vegas, TTW and classic Oblivion are the supported targets.
 
 MIT licensed. Not affiliated with Mod Organizer 2, Bethesda, Valve or Nexus Mods.
