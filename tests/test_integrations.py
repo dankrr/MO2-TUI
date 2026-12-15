@@ -169,7 +169,7 @@ class IntegrationTests(unittest.TestCase):
         root=Path('/tmp/viva'); profile=root/'profiles/Default'
         records={str(root):{'game':'newvegas','data':'/tmp/Data'}}
         ui.choose.side_effect=[('instance',str(root)),'exit']
-        with patch.object(settings,'load',return_value=records), patch.object(core,'profiles',return_value=[profile]), patch.object(core,'GAME',None), patch.object(core,'DOMAIN','newvegas'):
+        with patch.object(settings,'load',return_value=records), patch.object(core,'profiles',return_value=[profile]), patch.object(core,'GAME',None), patch.object(core,'DOMAIN','newvegas'), patch.object(settings,'load_ui_state',return_value={}), patch.object(settings,'save_ui_state'):
             ui.run()
         ui.profile_menu.assert_called_once_with(root,profile)
         self.assertEqual(ui.choose.call_count,2)
@@ -279,10 +279,82 @@ class IntegrationTests(unittest.TestCase):
         root=Path('/tmp/instance'); profile=root/'profiles/Default'
         ui.mod_menu=Mock(side_effect=['@tab',None])
         ui.plugin_menu=Mock(return_value='@tab')
-        ui.manage(root,profile)
+        ui.download_menu=Mock(return_value='@tab')
+        with patch.object(settings,'load_ui_state',return_value={}), patch.object(settings,'save_ui_state'):
+            ui.manage(root,profile)
         first=ui.mod_menu.call_args_list[0].args[2]
         second=ui.mod_menu.call_args_list[1].args[2]
         self.assertIs(first,second)
         self.assertIsNot(first,ui.plugin_menu.call_args.args[2])
         self.assertEqual(ui.mod_menu.call_count,2)
         self.assertEqual(ui.plugin_menu.call_count,1)
+
+    def test_routine_accept_and_escape(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock()
+        ui.s.getch.side_effect=[10,27,10]
+        self.assertTrue(ui.confirm('Install?','Details',default_accept=True))
+        self.assertFalse(ui.confirm('Install?','Details',default_accept=True))
+        self.assertFalse(ui.confirm('Uninstall?','Details'))
+
+    def test_collapsed_sections_search_and_marking(self):
+        rows=[('[000] --- Utilities ---','Utilities_separator',None),
+              ('[ON] 001 First','First',Path('/tmp/First')),
+              ('[off] 002 Second','Second',Path('/tmp/Second')),
+              ('[003] --- Gameplay ---','Gameplay_separator',None),
+              ('[ON] 004 Third','Third',Path('/tmp/Third'))]
+        items,hidden=core.grouped_rows(rows,{'Utilities_separator'},{'Second'})
+        self.assertEqual(hidden,{'First','Second'})
+        self.assertEqual(items[0],('▶ Utilities (2)','Utilities_separator'))
+        self.assertTrue(items[2][0].startswith('* [ ]'))
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock()
+        ui.s.get_wch.side_effect=[core.curses.KEY_DOWN,'\n']
+        self.assertEqual(ui.choose('Mods',items,hidden=hidden,tab='Mods'),'Gameplay_separator')
+        ui.s.get_wch.side_effect=['/','S','e','c','\n','\n']
+        self.assertEqual(ui.choose('Mods',items,hidden=hidden,tab='Mods'),'Second')
+
+    def test_group_move_preserves_relative_order(self):
+        original=['A','B','C','D','E']
+        self.assertEqual(core.shift_group(original,{'B','D'},-1),['B','A','D','C','E'])
+        self.assertEqual(core.shift_group(original,{'B','D'},1),['A','C','B','E','D'])
+        self.assertEqual(original,['A','B','C','D','E'])
+        self.assertEqual(core.shift_group(original,{'A','B'},-1),original)
+
+    def test_download_queue_shortcut_works_without_archives(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock()
+        ui.s.get_wch.side_effect=['n']
+        self.assertEqual(ui.choose('Downloads',[],tab='Downloads',global_shortcuts={ord('n'):'@new'}),'@new')
+
+    def test_manager_state_persists(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(settings,'CONFIG',Path(tmp)):
+            ui=object.__new__(core.UI)
+            root=Path(tmp)/'viva'; profile=root/'profiles/Extended'
+            key='profile:'+str(profile)
+            settings.save_ui_state(key,{'tab':'Mods','Mods':{'query':'casino','collapsed':['Utilities_separator']}})
+            def mods_menu(root,p,state):
+                self.assertEqual(state['query'],'casino')
+                state.update(value='Casino',at=3,top=1)
+                return '@tab'
+            ui.mod_menu=Mock(side_effect=mods_menu)
+            ui.plugin_menu=Mock(return_value='@tab')
+            ui.download_menu=Mock(return_value=None)
+            ui.manage(root,profile)
+            saved=settings.load_ui_state()[key]
+            self.assertEqual(saved['tab'],'Downloads')
+            self.assertEqual(saved['Mods']['value'],'Casino')
+            self.assertEqual(saved['Mods']['collapsed'],['Utilities_separator'])
+            self.assertEqual(saved['Mods']['top'],1)
+            (settings.CONFIG/'ui-state.json').write_text('broken')
+            self.assertEqual(settings.load_ui_state(),{})
+
+    def test_mouse_tab_and_escape_search(self):
+        ui=object.__new__(core.UI); ui.s=Mock(); ui.s.getmaxyx.return_value=(24,80)
+        ui.frame=Mock(); ui.line=Mock(); state={}
+        items=[('Alpha','a'),('Beta','b')]
+        ui.s.get_wch.side_effect=['/','B','\x1b',core.curses.KEY_DOWN,core.curses.KEY_MOUSE]
+        with patch.object(core.curses,'getmouse',return_value=(0,25,3,0,core.curses.BUTTON1_CLICKED)):
+            self.assertEqual(ui.choose('Mods',items,state=state,tab='Mods'),'@tab:Downloads')
+        self.assertEqual(state['query'],'')
+        self.assertEqual(state['value'],'b')

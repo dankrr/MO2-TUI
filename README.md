@@ -20,11 +20,21 @@ From the checkout, run `python3 -m mo2_tui`. To install as a command, use `pipx 
 
 ## Mod priority and plugin load order
 
-Open **Manage mods & plugins** from a profile. Press Tab (or Shift+Tab) to switch between the Mods and Plugins tabs without leaving the manager. Each tab retains its highlighted entry, scroll position and search filter, including when no items match. Esc returns to the profile menu.
+Open **Manage mods, plugins & downloads** from a profile. Tab and Shift+Tab cycle through the three tabs. Each tab remembers its highlighted entry, scroll position and search filter, including across normal exits and restarts. The last opened instance is highlighted on the home screen. These preferences are stored separately in `ui-state.json`; they do not modify MO2 settings.
 
-The Mods tab displays the saved MO2 priority order (low to high), including separators, rather than alphabetical folder order. Unlisted folders appear after the saved entries and cannot be moved until enabled in the profile. Use **M** to enter move mode, arrow keys to change position, and **M**, Space or Enter to save; Esc cancels. **D** disables the highlighted mod in this profile; **U** uninstalls it into a recoverable backup after confirmation. Space toggles, Enter opens actions.
+The Mods tab shows collapsible gold separators with member counts. Space or Enter on a separator expands/collapses it; searching also includes hidden matching mods. Enabled and disabled mods use `[x]` and `[ ]`, and the position counter and scrollbar show list progress. The Mods tab displays the saved MO2 priority order (low to high), including separators, rather than alphabetical folder order. Unlisted folders appear after the saved entries and cannot be moved until enabled in the profile. Use **M** to enter move mode, arrow keys to change position, and **M**, Space or Enter to save; Esc cancels. **D** disables the highlighted mod in this profile; **U** uninstalls it into a recoverable backup after confirmation. Space toggles, Enter opens actions.
 
 The Plugins tab displays active ESP/ESM files in their independent load order. M moves the selected plugin; the base game master stays fixed and invalid master/dependency order is refused. Inactive plugin entries are preserved, and the active order is saved to both `plugins.txt` and `loadorder.txt`. Reordering creates an undo transaction, and MO2 and the game must be closed. This does not automatically sort plugins or resolve record conflicts.
+
+## Daily-use shortcuts
+
+- Routine confirmations default to Accept; Esc cancels. Uninstall, undo, unregister and credential removal default to Cancel.
+- In Mods, X marks/unmarks an entry, C clears marks, and A/D/U enable/disable/uninstall marked mods (or the current mod when no marks exist). M previews moving marked mods while keeping their relative priority order. I inspects the highlighted mod. Marked selections are cleared when leaving the Mods tab to prevent unintended operations.
+- Batch mod changes use individual existing transactions and dependency checks. They may partially succeed; failures are summarized. Enable prerequisites first, and disable dependents first. Group moves are one transaction.
+- Successful routine mod changes and moves display a footer notice instead of an extra acknowledgement screen. Errors remain explicit.
+- Downloads lists local archives and their size. Press N to start a new Nexus batch queue, or select an archive and press Enter to install it. The queue works even when no archives exist.
+- Optional mouse support: launch with `MO2_TUI_MOUSE=1 python3 -m mo2_tui`. Click a row to highlight it or click a tab to switch; supported terminals report wheel scrolling. Keyboard controls still handle actions. Mouse mode is disabled by default to preserve normal SSH/mobile terminal scrolling.
+- Use Home/End for quick jumps. Search matches are underlined when possible; Esc while editing restores the previous filter.
 
 ## Terminal colors
 
