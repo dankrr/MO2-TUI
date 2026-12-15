@@ -77,11 +77,13 @@ Open the Downloads tab and press **N**, or choose **Batch Nexus download / insta
 
 You can also install archives you've already downloaded. Downloads are sorted newest first, and the newest archive is highlighted when the list changes.
 
-## Add your modded game to Steam
+## Add your MO2 instance to Steam
 
-Close Steam completely, then open your instance and profile and choose **Create Steam library entry**. Pick your Steam account and one of the suggested launcher scripts, or enter your own path. The profile name is suggested as the shortcut name; you can change it and add any arguments your launcher needs.
+Close Steam completely, open your instance and profile, and choose **Create Steam library entry**. Select your Steam account, then enter a name for the shortcut or press Enter to use the instance folder name. MO2-TUI finds `ModOrganizer.exe` inside the instance and adds it as a regular non-Steam game.
 
-The launcher must already work with your chosen instance and profile. MO2-TUI looks for existing launcher scripts inside the selected MO2 instance, starting in its main folder. If yours lives elsewhere, enter its path manually. Profile arguments depend on the launcher. It creates a regular non-Steam shortcut and backs up the existing shortcuts. Restart Steam to see the new entry.
+Restart Steam, open the shortcut's Properties > Compatibility, and select the Proton version that works with your MO2 setup. If your setup requires a particular Proton prefix, configure that before launching. The shortcut opens MO2; it does not force a specific MO2 profile.
+
+If the instance has no `ModOrganizer.exe`, you can enter the path to it or to an existing Linux launcher manually. Existing Steam shortcuts are backed up.
 
 ## A few things to know
 
@@ -90,7 +92,7 @@ MO2-TUI is still experimental. It works alongside MO2 rather than replacing ever
 - FOMOD, complex installers, automatic mod updates, LOOT and full conflict detection are not supported yet. Use MO2 for those tasks.
 - Batch changes can partially succeed. Each successful mod change has its own backup.
 - Keep launching games through your existing MO2 setup. For original Oblivion, MO2 must apply the saved plugin load order to file timestamps before play.
-- Steam shortcut creation requires Steam to be fully closed and an existing game launcher.
+- Steam shortcut creation requires Steam to be fully closed.
 
 ## Development
 
