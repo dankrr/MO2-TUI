@@ -1,85 +1,95 @@
 # MO2-TUI
 
-An unofficial native Linux terminal companion for existing Mod Organizer 2 installations of Fallout 3, Fallout: New Vegas and Tale of Two Wastelands (TTW). Intended for desktop Linux, Steam Deck and SSH.
+A lightweight, terminal-based mod manager for Linux and Steam Deck that works with your existing Mod Organizer 2 (MO2) setup.
 
-**Version 0.2.0 — experimental.** Local fixture tests pass; live testing with MO2, Steam and Nexus accounts remains outstanding. Always retain an independent backup of valuable instances and saves.
+## Why I made this
 
-## Install
+I made this project around the way I use my Steam Deck. I like to SSH into my Deck from another device while it stays in Game Mode. Having to switch to Desktop Mode and open Mod Organizer 2 just to download, enable or move a mod gets old pretty quickly.
 
-Python 3.10+ with curses is required. Install `libarchive` / `bsdtar` for RAR and 7z support. No runtime Python dependencies, Wine or Proton are needed to run the manager itself. Existing game launchers still need their usual runtime.
+MO2-TUI lets me do those everyday tasks from a terminal, without leaving Game Mode. You can also use it directly on a Linux desktop.
 
-From the checkout, run `python3 -m mo2_tui`. To install as a command, use `pipx install .` or create a virtual environment and run `python -m pip install .` in it. On Steam Deck, the checkout method works without changing the read-only system partition.
+## Supported games
+
+- Fallout 3
+- Fallout: New Vegas
+- Tale of Two Wastelands (TTW)
+
+Classic Oblivion support and a keyboard-driven instance folder browser are available for testing in [PR #6](https://github.com/dankrr/MO2-TUI/pull/6).
+
+## What can it do?
+
+- Download and install multiple Nexus mods using their IDs or links.
+- Enable, disable, uninstall and reorder mods.
+- Manage plugin load order and check for missing dependencies.
+- Switch between Mods, Plugins and Downloads with Tab.
+- Collapse mod categories and manage several mods at once.
+- Remember your last used instance, profile and menu position.
+- Back up profile changes so you can undo mistakes.
 
 ## Getting started
 
-1. Close Fallout and MO2 before changing profile data. Run the manager in a terminal or via SSH with a PTY (`ssh -t HOST`).
-2. Register an existing MO2 data directory containing `mods` and `profiles`, or discover instances by selecting a parent directory. Select the game. The manager detects Steam installations using library and app manifests (including secondary libraries, Flatpak Steam and Fallout 3 GOTY), and checks for the expected base ESM. Press Enter to accept, Up/Down to switch detected installations, or Ctrl+E (or E) to enter a custom `Data` path. If nothing is detected, enter the path manually. TTW uses the New Vegas Nexus domain and game data.
-3. In Settings, enter a personal Nexus API key (https://www.nexusmods.com/users/myaccount?tab=api). It is masked, validated before replacement, and stored with mode 0600 under `$XDG_CONFIG_HOME/mo2-tui` (defaults to `~/.config/mo2-tui`). Premium is required for unattended Nexus downloads. Existing external downloader credentials are not automatically read; enter the key once in this app.
-4. Select an instance and profile. Use **Batch Nexus download / install** to paste multiple Nexus mod IDs or game-specific URLs. Download only, or download and install into the selected profile. Choose compatibility patches and optional plugin variants manually. Registered instances appear directly in the main menu, and single-profile instances open without an additional selection screen. For instances with multiple profiles, the last opened profile is saved locally and appears first, already highlighted, even after a restart. This does not change MO2's own active profile.
-5. Manage installed mods, inspect masters, view active plugins, duplicate profile configuration without copying saves, or undo the most recent completed mod transaction. Space or Enter opens menu items; Left/Esc goes back. Press `/` to filter in place; Ctrl+U clears the filter. Space toggles installed mods or file checkboxes; Enter opens mod actions or applies a multi-selection.
+You'll need an existing MO2 instance, Python 3.10 or newer, and Git. For RAR and 7z archives, you'll also need `bsdtar` (provided by libarchive).
 
-## Mod priority and plugin load order
+If you're using SSH, connect to your Deck as usual. Make sure the game and MO2 are closed before changing mods, but you can leave your Deck in Game Mode.
 
-Open **Manage mods, plugins & downloads** from a profile. Tab and Shift+Tab cycle through the three tabs. Each tab remembers its highlighted entry, scroll position and search filter, including across normal exits and restarts. The last opened instance is highlighted on the home screen. These preferences are stored separately in `ui-state.json`; they do not modify MO2 settings.
+Run these commands on your Deck or Linux PC:
 
-The Mods tab shows collapsible gold separators with member counts. Space or Enter on a separator expands/collapses it; searching also includes hidden matching mods. Enabled and disabled mods use `[x]` and `[ ]`, and the position counter and scrollbar show list progress. The Mods tab displays the saved MO2 priority order (low to high), including separators, rather than alphabetical folder order. Unlisted folders appear after the saved entries and cannot be moved until enabled in the profile. Use **M** to enter move mode, arrow keys to change position, and **M**, Space or Enter to save; Esc cancels. **D** disables the highlighted mod in this profile; **U** uninstalls it into a recoverable backup after confirmation. Space toggles, Enter opens actions.
-
-The Plugins tab displays active ESP/ESM files in their independent load order. M moves the selected plugin; the base game master stays fixed and invalid master/dependency order is refused. Inactive plugin entries are preserved, and the active order is saved to both `plugins.txt` and `loadorder.txt`. Reordering creates an undo transaction, and MO2 and the game must be closed. This does not automatically sort plugins or resolve record conflicts.
-
-## Daily-use shortcuts
-
-- Routine confirmations default to Accept; Esc cancels. Uninstall, undo, unregister and credential removal default to Cancel.
-- In Mods, X marks/unmarks an entry, C clears marks, and A/D/U enable/disable/uninstall marked mods (or the current mod when no marks exist). M previews moving marked mods while keeping their relative priority order. I inspects the highlighted mod. Marked selections are cleared when leaving the Mods tab to prevent unintended operations.
-- Batch mod changes use individual existing transactions and dependency checks. They may partially succeed; failures are summarized. Enable prerequisites first, and disable dependents first. Group moves are one transaction.
-- Successful routine mod changes and moves display a footer notice instead of an extra acknowledgement screen. Errors remain explicit.
-- Downloads lists local archives and their size. Press N to start a new Nexus batch queue, or select an archive and press Enter to install it. The queue works even when no archives exist.
-- Optional mouse support: launch with `MO2_TUI_MOUSE=1 python3 -m mo2_tui`. Click a row to highlight it or click a tab to switch; supported terminals report wheel scrolling. Keyboard controls still handle actions. Mouse mode is disabled by default to preserve normal SSH/mobile terminal scrolling.
-- Use Home/End for quick jumps. Search matches are underlined when possible; Esc while editing restores the previous filter.
-
-## Terminal colors
-
-The interface uses your terminal's ANSI palette: cyan for navigation and focus, green for enabled mods and successful actions, muted text for disabled entries, yellow for caution or skipped items, red for batch errors, and magenta for contextual subtitles. Focus and checkbox states remain readable without color. Color is automatic when supported by curses; run `NO_COLOR=1 python3 -m mo2_tui` to disable it. No terminal theme changes or extra dependencies are required.
-
-## Batch downloads and installation
-
-In a profile, select **Batch Nexus download / install** and paste IDs, URLs, or a mixture, separated by spaces, commas, semicolons or newlines. For example:
-
-```text
-73438 74052
-https://www.nexusmods.com/newvegas/mods/73946
-https://www.nexusmods.com/newvegas/mods/83781?tab=files&file_id=1000133921
+```bash
+git clone https://github.com/dankrr/MO2-TUI.git
+cd MO2-TUI
+python3 -m mo2_tui
 ```
 
-Enter adds a line; Ctrl+D or Enter on an empty line reviews the queue. Select download-only or download-and-install. A unique main file is preselected; use Space to toggle variants and patches, then Enter to apply or Esc to skip. A URL with a file_id selects that exact available file. Duplicate mod/file requests are deduplicated and URLs for a different game are rejected. Review the queue before any downloads begin.
+To update later, open the same folder and run `git pull --ff-only`.
 
-Installations run sequentially in queue order, prompting for the mod name, plugin choices and confirmation for each archive. Existing downloads are reused. Each successful installation has its own normal backup/undo transaction; the batch is not atomic, and failed or skipped items are reported in the final summary. Install prerequisites before dependent mods. FOMOD installers and ambiguous archives still require MO2; automatic dependency downloads, compatibility patch suggestions and updates are not supported.
+### First-time setup
 
-## Steam integration
+1. Choose **Register existing MO2 instance**.
+2. Enter the path to your existing MO2 instance (the folder containing `mods` and `profiles`).
+3. Pick your game. The program will look for its Steam installation automatically. Press Ctrl+E if you need to use a custom game Data path.
+4. To download mods, open Settings and enter your [Nexus Mods API key](https://www.nexusmods.com/users/myaccount?tab=api). Direct Nexus downloads require Premium. You can still manage local mods without it.
+5. Open your instance, choose your profile and start managing mods.
 
-Exit Steam completely, then open **Create Steam library shortcut**. Select a detected Steam account configuration directory (or enter a custom one), supply the path to an **existing executable Linux launcher** and optional arguments, and enter a display name. Restart Steam after creation. The manager appends a non-Steam shortcut, verifies preservation of parsed existing entries and backs up the previous `shortcuts.vdf` in the same directory. For rollback, close Steam and restore that backup only if you have not made subsequent shortcut changes. For a newly created shortcut file, the backup represents an empty shortcut list.
+Your API key is stored locally and isn't shared.
 
-The tool does **not** generate MO2/Proton launchers, modify official Steam launch options, change app ownership, transfer playtime, download artwork, or set compatibility tools. Configure the launcher and its runtime yourself before registering a shortcut. Flatpak Steam may require user-granted access to launcher paths.
+## Controls
 
-## Safety and limitations
+| Key | Action |
+| --- | --- |
+| Arrow keys | Navigate |
+| Enter | Open or accept |
+| Space | Toggle a mod or expand a category |
+| Esc | Cancel or go back |
+| Tab | Switch between Mods, Plugins and Downloads |
+| / | Search the current list |
+| M | Move a mod or plugin; use arrows, then Enter to save |
+| A / D | Enable / disable mods |
+| U | Uninstall mods |
+| X / C | Mark multiple mods / clear marks |
+| I | Inspect a mod |
+| N | Start a Nexus download queue in Downloads |
 
-- Local portable-style MO2 data layouts are supported (including global instances when the data lives together in the registered directory). Split/custom mods and profile paths are not supported yet. Registration never installs MO2 or the game.
-- ZIP, RAR and 7z data archives with a single unambiguous payload root are supported. FOMOD, complex variant selection, automated updates and arbitrary mod search are not implemented. Use MO2 for those cases. Only install archives from sources you trust.
-- Plugins are checked for missing active master files and relative master ordering. This is not LOOT or xEdit; no semantic record conflicts, NVSE/FOSE DLL dependencies, or automatic patch suggestions are checked. Existing issues may remain. Always review options and in-game behavior.
-- Existing mod priority is retained for existing entries; newly enabled folders are added at highest priority. New plugins are placed according to their master flags and dependencies. No automatic load-order sorting across all plugins.
-- Mod removal is recoverable; the manager refuses removal if another recognized profile enables that mod. Transactions back up changed profile files in `INSTANCE/backups/mo2-tui/`; undo refuses changed profile hashes. Interrupted transactions require manual inspection. Do not run multiple managers or edit MO2 files concurrently. Profile duplication and Steam shortcut creation are separate from the mod transaction undo menu.
-- No telemetry, bundled mods, proprietary game files, or credentials. Nexus metadata sidecars are best-effort MO2-compatible.
+## Downloading mods
+
+Open the Downloads tab and press **N**, or choose **Batch Nexus download / install**. Paste one or more mod IDs or full Nexus links, separated by spaces or new lines. Press Ctrl+D to review the queue, choose the files you want, then download or install them.
+
+You can also install archives you've already downloaded.
+
+## A few things to know
+
+MO2-TUI is still experimental. It works alongside MO2 rather than replacing every feature. Keep backups of your modlists and saves, and use only trusted mod archives.
+
+- FOMOD, complex installers, automatic mod updates, LOOT and full conflict detection are not supported yet. Use MO2 for those tasks.
+- Batch changes can partially succeed. Each successful mod change has its own backup.
+- Keep launching games through your existing MO2 setup.
+- Steam shortcut creation requires Steam to be fully closed and an existing game launcher.
 
 ## Development
 
-```sh
+Contributions and feedback are welcome. Run the tests with:
+
+```bash
 python3 -m unittest discover -s tests -v
-python3 -m mo2_tui --help
 ```
 
-Core modules: `core.py` (TUI and profile operations), `settings.py` (registry), `nexus.py` (API), `steam.py` (shortcut handling). Tests use synthetic temporary instances and mock authentication; no live account required.
-
-## Roadmap
-
-FOMOD support, supported launcher generation, LOOT integration, richer load-order editing, automatic updates, record-level conflict checks, and broader integration tests. Fallout 3, New Vegas and TTW remain the intended scope.
-
-MIT licensed. Not affiliated with Mod Organizer 2, Bethesda, Valve or Nexus Mods.
+MIT licensed. An unofficial project, not affiliated with Mod Organizer 2, Valve, Bethesda or Nexus Mods.
