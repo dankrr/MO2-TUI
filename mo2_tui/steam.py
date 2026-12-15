@@ -1,43 +1,21 @@
 """Append a standard non-Steam shortcut, retaining existing bytes."""
-import os, struct, zlib, shutil, time, tempfile, re
+import os, struct, zlib, shutil, time, tempfile
 from pathlib import Path
 
 
-def launcher_candidates(root,profile):
-    """Suggest executable launcher scripts inside the selected MO2 instance."""
-    root=Path(root).resolve(); profile=Path(profile)
-    def normalized(name): return re.sub(r'[^a-z0-9]+','-',name.casefold()).strip('-')
-    names={normalized(root.name),normalized(profile.name)}-{'','default','mo2','instance','profiles'}
-    found={}
-    # Prefer the instance root, with only conventional instance-local subfolders.
-    for rank,directory in enumerate((root,root/'scripts',root/'bin')):
-        try:
-            if not directory.resolve().is_relative_to(root): continue
-            children=sorted(directory.iterdir(),key=lambda p:p.name.casefold())
-        except (OSError,RuntimeError): continue
-        for path in children:
-            try:
-                if not path.is_file() or not os.access(path,os.X_OK) or path.suffix.casefold()=='.exe': continue
-                real=path.resolve()
-                if not real.is_relative_to(root): continue
-                stem=normalized(path.stem)
-                if re.search(r'(^|-)(uninstall|install|update|setup|remove|download|backup|restore)(-|$)',stem): continue
-                with path.open('rb') as f: prefix=f.read(65536)
-                if not prefix.startswith(b'#!'): continue
-                named=any(re.search(r'(?:^|-)'+re.escape(n)+r'(?:-|$)',stem) for n in names if len(n)>=3)
-                launchish=bool(re.search(r'(?:^|-)(launch|launcher|start|play|run|mo2|modorganizer2|modorganizer)(?:-|$)',stem))
-                if not (named or launchish): continue
-                score=(rank,0 if named else 1)
-                if real not in found or score<found[real]: found[real]=score
-            except (OSError,RuntimeError): continue
-    return sorted(found,key=lambda p:(found[p],str(p).casefold(),str(p)))
+def instance_executable(root):
+    """Locate the portable MO2 executable in the selected instance."""
+    root=Path(root).resolve()
+    exact=root/'ModOrganizer.exe'
+    if exact.is_file(): return exact
+    try:
+        for path in sorted(root.iterdir()):
+            if path.name.casefold()=='modorganizer.exe' and path.is_file(): return path
+    except OSError: pass
+    return None
 
-def suggested_name(root,profile,game_name=''):
-    """Prefer a meaningful profile name, falling back to the instance name."""
-    root=Path(root); profile=Path(profile)
-    name=profile.name if profile.name.casefold() not in ('default','') else root.name
-    if name.casefold() in ('default','mo2','instance','') and game_name: return game_name
-    return name
+def suggested_name(root):
+    return Path(root).name
 
 def steam_closed():
     for p in Path('/proc').glob('[0-9]*/comm'):
@@ -71,7 +49,13 @@ def parse(data):
 
 def create(path,name,launcher,args=''):
     steam_closed(); path=Path(path); launcher=Path(launcher).expanduser().resolve()
-    if not launcher.is_file() or not os.access(launcher,os.X_OK) or launcher.suffix.casefold()=='.exe': raise ValueError('Choose an existing executable Linux launcher, not a Windows EXE.')
+    if not launcher.is_file(): raise ValueError('Choose an existing launcher file.')
+    if launcher.suffix.casefold()=='.exe':
+        if launcher.name.casefold()!='modorganizer.exe': raise ValueError('Select ModOrganizer.exe or an executable Linux launcher.')
+        with launcher.open('rb') as f:
+            if f.read(2)!=b'MZ': raise ValueError('ModOrganizer.exe is not a valid Windows executable.')
+    elif not os.access(launcher,os.X_OK):
+        raise ValueError('Linux launcher must be executable.')
     if not name.strip() or any(ord(c)<32 for c in name+args+str(launcher)) or '"' in str(launcher): raise ValueError('Invalid shortcut fields')
     if not path.parent.is_dir(): raise ValueError('Invalid Steam account config directory')
     data=path.read_bytes() if path.exists() else b'\0shortcuts\0\x08\x08'
