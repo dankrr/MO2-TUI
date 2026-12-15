@@ -372,7 +372,9 @@ def clone_profile(root, profile, name):
     return dest
 
 def archives(root):
-    return sorted([p for p in (root/'downloads').iterdir() if p.is_file() and p.suffix.lower() in {'.zip','.7z','.rar'}],key=lambda p:p.stat().st_mtime,reverse=True) if (root/'downloads').is_dir() else []
+    # Most recent downloads first, with a stable name tie-breaker.
+    return sorted([p for p in (root/'downloads').iterdir() if p.is_file() and p.suffix.lower() in {'.zip','.7z','.rar'}],
+                  key=lambda p:(-p.stat().st_mtime_ns,p.name.casefold(),p.name)) if (root/'downloads').is_dir() else []
 
 def safe_member(n):
     p=PurePosixPath(n.replace('\\','/'))
@@ -852,7 +854,13 @@ class UI:
     def download_menu(self,root,p,cursor):
         while True:
             files=archives(root)
-            chosen=self.choose('Downloaded archives',[(f'{f.name}  ({f.stat().st_size/1048576:.1f} MiB)',f.name) for f in files],
+            # A persisted cursor/filter should not hide a newly arrived archive.
+            newest=[files[0].name,files[0].stat().st_mtime_ns] if files else None
+            if newest!=cursor.get('newest_archive'):
+                cursor.update(query='',at=0,top=0,newest_archive=newest)
+                if files: cursor['value']=files[0].name
+                else: cursor.pop('value',None)
+            chosen=self.choose('Downloaded archives — newest first',[(f'{f.name}  ({f.stat().st_size/1048576:.1f} MiB)',f.name) for f in files],
                                f'{root.name} | {p.name}',state=cursor,tab='Downloads',global_shortcuts={ord('n'):'@new',ord('N'):'@new'})
             if chosen is None or (isinstance(chosen,str) and chosen.startswith(('@tab','@backtab'))): return chosen
             try:
