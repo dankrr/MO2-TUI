@@ -1,6 +1,6 @@
 """Append a standard non-Steam shortcut, retaining existing bytes."""
-import os, struct, zlib, shutil, time, tempfile, hashlib, subprocess, stat
-from urllib.parse import quote
+import os, struct, zlib, time, tempfile, json, urllib.request
+from urllib.parse import urlsplit
 from . import settings
 from pathlib import Path
 
@@ -66,59 +66,105 @@ def steam_running():
     except ValueError: return True
     return False
 
-def desktop_import(name,launcher):
-    """Give Steam's native import handler a title and working directory."""
-    launcher=validate_launcher(name,launcher)
-    def value(s): return s.replace('\\','\\\\')
-    executable=str(launcher)
-    if any(ch in executable for ch in ('$',chr(96),'\\','%')):
-        raise ValueError('Special characters in this path are not supported by live import. Use the closed-Steam shortcut option.')
-    body='[Desktop Entry]\nType=Application\nName='+value(name)+'\nExec="'+executable+'"\nPath='+value(str(launcher.parent))+'\nTerminal=false\n'
-    data=Path(os.environ.get('XDG_DATA_HOME',Path.home()/'.local/share'))
-    key=hashlib.sha256((str(launcher)+'\0'+name).encode()).hexdigest()[:24]
-    dest=data/'applications'/'mo2-tui'/('mo2-'+key+'.desktop')
-    if dest.exists() and dest.read_text()!=body:
-        raise ValueError('An existing import descriptor differs; refusing to overwrite it.')
-    if not dest.exists(): settings.write_private(dest,body.encode())
-    return dest
-
-def prepare_import_marker(marker=Path('/tmp/addnonsteamgamefile')):
-    # Steam's local URL handler expects this marker. Never follow or truncate a symlink.
-    flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW
+def steam_debug_pages():
+    """Read the already-enabled local Steam debugger; never enable or expose it."""
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,*args,**kwargs): return None
+    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect())
     try:
-        fd=os.open(marker,flags,0o600)
-    except FileExistsError:
-        info=marker.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_size!=0:
-            raise ValueError('Steam import marker is not a safe empty file.')
-    else:
-        os.close(fd)
+        with opener.open('http://127.0.0.1:8080/json/list',timeout=3) as response:
+            pages=json.loads(response.read(1024*1024))
+    except (OSError,ValueError) as e:
+        raise ValueError('Steam local debugging interface is unavailable. Close Steam for offline creation instead.') from e
+    titles={'SharedJSContext':0,'Steam Big Picture Mode':1,'Steam':2}
+    result=[]
+    for page in pages:
+        if page.get('type')!='page' or page.get('title') not in titles: continue
+        url=page.get('webSocketDebuggerUrl','')
+        parsed=urlsplit(url)
+        if parsed.scheme=='ws' and parsed.netloc=='127.0.0.1:8080' and parsed.path.startswith('/devtools/page/') and not parsed.query and not parsed.fragment:
+            result.append((titles[page['title']],url))
+    return [url for _,url in sorted(result)]
+
+def evaluate(ws,expression,request_id=1):
+    ws.send(json.dumps({'id':request_id,'method':'Runtime.evaluate','params':{
+        'expression':expression,'awaitPromise':True,'returnByValue':True}}))
+    deadline=time.monotonic()+15
+    while time.monotonic()<deadline:
+        ws.settimeout(max(0.1,deadline-time.monotonic()))
+        message=json.loads(ws.recv())
+        if message.get('id')!=request_id: continue
+        result=message.get('result',{})
+        if 'error' in message or 'exceptionDetails' in result:
+            raise ValueError('Steam client rejected the shortcut API request.')
+        return result.get('result',{}).get('value')
+    raise ValueError('Steam client did not respond.')
 
 def create_live(name,launcher,args='',roots=None):
-    """Ask the running native Steam client to import a non-Steam shortcut."""
+    """Create a normal non-Steam shortcut through the running Steam UI."""
     launcher=validate_launcher(name,launcher,args)
-    if args: raise ValueError('Live import supports no custom arguments yet. Set them in Steam afterward.')
     if os.geteuid()==0: raise ValueError('Run as your normal Steam user, not root.')
-    if not steam_running(): raise ValueError('Steam is not running. Open the shortcut menu again for offline creation.')
-    command=shutil.which('steam')
-    if not command: raise ValueError('Native Steam command not found. Live import is not supported for Flatpak-only Steam yet.')
-    # Saved shortcuts may not contain unsaved live entries.
+    if not steam_running(): raise ValueError('Steam is not running. Open the menu again for offline creation.')
+    try: import websocket
+    except ImportError as e:
+        raise ValueError('Live creation needs websocket-client (Arch: python-websocket-client).') from e
+    # Check persisted entries without editing them. Unsaved live duplicates may not be visible here.
     for root in settings.steam_roots() if roots is None else roots:
         for path in (root/'userdata').glob('*/config/shortcuts.vdf'):
             entries,_=parse(path.read_bytes())
             for entry in entries.values():
                 fields={k.lower():v for k,v in entry.items()}
                 if str(fields.get('appname','')).casefold()==name.casefold() or str(fields.get('exe','')).strip('"')==str(launcher):
-                    raise ValueError('A saved Steam shortcut already has this name or target.')
-    descriptor=desktop_import(name,launcher)
-    prepare_import_marker()
-    # No shell, debugging socket, or direct VDF modification.
+                    raise ValueError('A saved shortcut already has this name or target. Rename or remove the existing entry in Steam before trying again.')
+    # Probe only known Steam UI pages. Never retry a mutation in another page.
+    ws=None
+    probe="""(()=>{const a=window.SteamClient?.Apps; return !!a &&
+        ['AddShortcut','SetShortcutName','SetShortcutExe','SetShortcutStartDir','SetShortcutLaunchOptions'].every(k=>typeof a[k]==='function')
+        && typeof window.appStore?.GetAppOverviewByAppID==='function';})()"""
+    for url in steam_debug_pages():
+        candidate=None
+        try:
+            candidate=websocket.create_connection(url,timeout=3,suppress_origin=True,http_no_proxy=['127.0.0.1'])
+            if evaluate(candidate,probe) is True:
+                ws=candidate
+                break
+        except Exception: pass
+        if candidate is not None: candidate.close()
+    if ws is None:
+        raise ValueError('No Steam UI page exposes the required shortcut API. Use offline creation instead.')
+    payload=json.dumps({'name':name,'exe':str(launcher),'directory':str(launcher.parent),'args':args},ensure_ascii=True)
+    # Steam may ignore some AddShortcut fields. Wait for its overview, then
+    # apply each property explicitly, and check the resulting display name.
+    expression="""(async (p)=>{
+        const a=window.SteamClient.Apps;
+        const overview=id=>window.appStore.GetAppOverviewByAppID(id);
+        const sleep=()=>new Promise(resolve=>setTimeout(resolve,250));
+        const id=await a.AddShortcut(p.name,p.exe,"","");
+        if (!Number.isInteger(id)||id<=0) return {error:"Steam did not return a shortcut ID"};
+        try {
+            for(let i=0;i<12&&!overview(id);i++) await sleep();
+            if(!overview(id)) return {id,error:"Shortcut registration was not confirmed"};
+            await a.SetShortcutName(id,p.name);
+            await a.SetShortcutExe(id,p.exe);
+            await a.SetShortcutStartDir(id,p.directory);
+            await a.SetShortcutLaunchOptions(id,p.args);
+            for(let i=0;i<12;i++){
+                if(overview(id)?.display_name===p.name) return {id,name:p.name};
+                await sleep();
+            }
+            return {id,error:"Shortcut name was not confirmed"};
+        }catch(e){return {id,error:"Steam rejected shortcut settings"};}
+    })("""+payload+")"
     try:
-        subprocess.run([command,'steam://addnonsteamgame/'+quote(str(descriptor),safe='')],
-                       check=True,timeout=15,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    except (subprocess.TimeoutExpired,subprocess.CalledProcessError) as e:
-        raise ValueError('Steam did not acknowledge the command. Check your library before retrying.') from e
-    return descriptor
+        result=evaluate(ws,expression,2)
+    except Exception as e:
+        raise ValueError('Live creation result uncertain. Check your Steam library before retrying.') from e
+    finally: ws.close()
+    if not isinstance(result,dict) or result.get('name')!=name or not isinstance(result.get('id'),int) or result['id']<=0:
+        detail=result.get('error','Unconfirmed result') if isinstance(result,dict) else 'Unconfirmed result'
+        appid=result.get('id') if isinstance(result,dict) else None
+        raise ValueError(f'{detail} (ID: {appid}). Check your Steam library before retrying.')
+    return result['id']
 
 def create(path,name,launcher,args=''):
     steam_closed(); path=Path(path); launcher=validate_launcher(name,launcher,args)
