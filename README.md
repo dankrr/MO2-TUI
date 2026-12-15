@@ -75,7 +75,7 @@ In the directory browser, Enter on `...` goes up a level. Space on `.` selects t
 
 Open the Downloads tab and press **N**, or choose **Batch Nexus download / install**. Paste one or more mod IDs or full Nexus links, separated by spaces or new lines. Press Ctrl+D to review the queue, choose the files you want, then download or install them.
 
-You can also install archives you've already downloaded.
+You can also install archives you've already downloaded. Downloads are sorted newest first, and the newest archive is highlighted when the list changes.
 
 ## A few things to know
 
