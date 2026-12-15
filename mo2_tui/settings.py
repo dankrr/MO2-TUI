@@ -143,3 +143,20 @@ def steam_game_data(game,roots=None):
             except (OSError,ValueError,RuntimeError):
                 continue
     return results
+
+def load_ui_state():
+    """Optional UI preferences must never prevent managing an instance."""
+    try:
+        value=json.loads((CONFIG/'ui-state.json').read_text())
+        return value if isinstance(value,dict) else {}
+    except (OSError,ValueError):
+        return {}
+
+def save_ui_state(key,value):
+    """Store presentation state separately from MO2 profiles and API credentials."""
+    try:
+        data=load_ui_state()
+        data[key]=value
+        write_private(CONFIG/'ui-state.json',json.dumps(data,indent=2).encode())
+    except (OSError,ValueError,TypeError):
+        pass
